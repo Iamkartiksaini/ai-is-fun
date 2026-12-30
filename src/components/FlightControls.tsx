@@ -7,19 +7,22 @@ import {
   Gauge,
   Zap,
 } from 'lucide-react';
-import { ActiveFlightInput } from '../game/types';
+import { ActiveFlightInput, WorldMode } from '../game/types';
 
 interface FlightControlsProps {
   activeInput: ActiveFlightInput;
   onInput: (key: keyof ActiveFlightInput, pressed: boolean) => void;
   invertPitch: boolean;
+  worldMode: WorldMode;
 }
 
 export const FlightControls: React.FC<FlightControlsProps> = ({
   activeInput,
   onInput,
   invertPitch,
+  worldMode,
 }) => {
+  const isJungle = worldMode === 'jungle';
   const bindHold = (key: keyof ActiveFlightInput) => ({
     onPointerDown: (e: React.PointerEvent) => {
       e.preventDefault();
@@ -49,8 +52,8 @@ export const FlightControls: React.FC<FlightControlsProps> = ({
           <button
             type="button"
             className={`ctrl-key ${activeInput.up ? 'is-active' : ''}`}
-            aria-label={invertPitch ? 'Dive down' : 'Climb up'}
-            title={invertPitch ? 'Dive (W / ↑)' : 'Climb (W / ↑)'}
+            aria-label={isJungle ? 'Walk forward' : invertPitch ? 'Dive down' : 'Climb up'}
+            title={isJungle ? 'Forward (W / ↑)' : invertPitch ? 'Dive (W / ↑)' : 'Climb (W / ↑)'}
             {...bindHold('up')}
           >
             <ChevronUp size={18} />
@@ -71,8 +74,8 @@ export const FlightControls: React.FC<FlightControlsProps> = ({
           <button
             type="button"
             className={`ctrl-key ${activeInput.down ? 'is-active' : ''}`}
-            aria-label={invertPitch ? 'Climb up' : 'Dive down'}
-            title={invertPitch ? 'Climb (S / ↓)' : 'Dive (S / ↓)'}
+            aria-label={isJungle ? 'Walk back' : invertPitch ? 'Climb up' : 'Dive down'}
+            title={isJungle ? 'Back (S / ↓)' : invertPitch ? 'Climb (S / ↓)' : 'Dive (S / ↓)'}
             {...bindHold('down')}
           >
             <ChevronDown size={18} />
@@ -96,23 +99,23 @@ export const FlightControls: React.FC<FlightControlsProps> = ({
         <button
           type="button"
           className={`ctrl-action boost-btn ${activeInput.boost ? 'is-active' : ''}`}
-          aria-label="Starlight boost"
-          title="Hold to Boost (Shift / Space)"
+          aria-label={isJungle ? 'Sprint' : 'Starlight boost'}
+          title={isJungle ? 'Hold to Sprint (Shift / Space)' : 'Hold to Boost (Shift / Space)'}
           {...bindHold('boost')}
         >
           <Zap size={16} />
-          <span>BOOST</span>
+          <span>{isJungle ? 'SPRINT' : 'BOOST'}</span>
           <span className="ctrl-key-sub">SPACE</span>
         </button>
         <button
           type="button"
           className={`ctrl-action brake-btn ${activeInput.brake ? 'is-active' : ''}`}
-          aria-label="Slow down / brake"
-          title="Hold to Slow Down (C / Ctrl)"
+          aria-label={isJungle ? 'Sneak slowly' : 'Slow down / brake'}
+          title={isJungle ? 'Hold to Sneak (C / Ctrl)' : 'Hold to Slow Down (C / Ctrl)'}
           {...bindHold('brake')}
         >
           <Gauge size={15} />
-          <span>SLOW</span>
+          <span>{isJungle ? 'SNEAK' : 'SLOW'}</span>
           <span className="ctrl-key-sub">CTRL</span>
         </button>
       </div>

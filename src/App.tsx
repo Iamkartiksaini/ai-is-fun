@@ -6,11 +6,12 @@ import { Overlay } from './components/Overlay';
 
 const INITIAL_HUD: HudSnapshot = {
   phase: 'menu',
+  worldMode: 'jungle',
   score: 0,
   highScore: 0,
   isNewRecord: false,
   length: 16,
-  speed: 24,
+  speed: 27,
   combo: 0,
   comboTimeRatio: 0,
   boost: 100,
@@ -21,9 +22,9 @@ const INITIAL_HUD: HudSnapshot = {
   surgeRatio: 0,
   galaxyIndex: 0,
   galaxyNumeral: 'I',
-  galaxyName: 'HELIOS',
-  galaxySubtitle: 'Golden Spiral Cradle',
-  galaxyAccent: '#ffbe55',
+  galaxyName: 'CANOPY DAWN',
+  galaxySubtitle: 'Sunlit Emerald Rainforest',
+  galaxyAccent: '#ffd166',
   coresCollected: 0,
   coresRequired: 6,
   portalActive: false,
@@ -154,6 +155,7 @@ export function App(): React.ReactElement {
         onStart={() => engineRef.current?.startNewRun()}
         onResume={() => engineRef.current?.resume()}
         onReturnMenu={() => engineRef.current?.returnToMenu()}
+        onSelectMode={(mode) => engineRef.current?.setWorldMode(mode)}
         onToggleMute={() => engineRef.current?.toggleMute()}
         onToggleInvertPitch={() => engineRef.current?.toggleInvertPitch()}
         onTogglePointer={() => engineRef.current?.togglePointerMode()}

@@ -10,5 +10,21 @@ export default defineConfig({
   build: {
     target: 'es2020',
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'three-vendor',
+              test: /[\\/]node_modules[\\/]three[\\/]/,
+            },
+            {
+              name: 'react-vendor',
+              test: /[\\/]node_modules[\\/](react|react-dom|lucide-react)[\\/]/,
+            },
+          ],
+        },
+      },
+    },
   },
 });

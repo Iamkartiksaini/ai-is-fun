@@ -1,0 +1,32 @@
+{
+  "pstack-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-tool-guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/pre-invocation-router.mjs",
+        "timeout": 10
+      }
+    ]
+  },
+  "typecheck-stop-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./hooks/stop-typecheck-gate.mjs",
+        "timeout": 25
+      }
+    ]
+  }
+}

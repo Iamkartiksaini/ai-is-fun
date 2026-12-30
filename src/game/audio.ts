@@ -1,3 +1,5 @@
+import { MouseEmote, WorldMode } from './types';
+
 const PENTATONIC = [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24];
 
 function midiToFreq(midi: number): number {
@@ -9,24 +11,34 @@ export class SpaceAudio {
   private masterGain: GainNode | null = null;
   private droneGain: GainNode | null = null;
   private droneOscs: OscillatorNode[] = [];
+  private ambientSources: AudioBufferSourceNode[] = [];
   private droneFilter: BiquadFilterNode | null = null;
   private boostGain: GainNode | null = null;
+  private jungleBedGain: GainNode | null = null;
+  private chirpTimer: number | null = null;
+  private disposed = false;
+  private worldMode: WorldMode = 'jungle';
   private muted = false;
   private rootMidi = 50;
   private unlocked = false;
 
   public unlock(): void {
+    if (this.disposed) return;
     if (this.unlocked) {
       if (this.ctx && this.ctx.state === 'suspended') {
-        void this.ctx.resume();
+        this.ctx.resume().catch(() => {});
       }
       return;
     }
 
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
-    this.ctx = new AudioCtx();
+    try {
+      this.ctx = new AudioCtx();
+    } catch {
+      return;
+    }
     this.masterGain = this.ctx.createGain();
     this.masterGain.gain.value = this.muted ? 0 : 0.48;
     this.masterGain.connect(this.ctx.destination);
@@ -77,8 +89,80 @@ export class SpaceAudio {
     bFilter.connect(this.boostGain);
     this.boostGain.connect(this.masterGain);
     noise.start();
+    this.ambientSources.push(noise);
+
+    // Soft rainforest canopy breeze ambience for Jungle mode
+    const jNoise = this.ctx.createBufferSource();
+    jNoise.buffer = noiseBuffer;
+    jNoise.loop = true;
+    const jFilter = this.ctx.createBiquadFilter();
+    jFilter.type = 'lowpass';
+    jFilter.frequency.value = 460;
+    jFilter.Q.value = 0.7;
+    this.jungleBedGain = this.ctx.createGain();
+    this.jungleBedGain.gain.value = this.worldMode === 'jungle' ? 0.055 : 0;
+    jNoise.connect(jFilter);
+    jFilter.connect(this.jungleBedGain);
+    this.jungleBedGain.connect(this.masterGain);
+    jNoise.start();
+    this.ambientSources.push(jNoise);
+
+    this.applyWorldModeMix();
+    this.scheduleBirdChirp();
 
     this.unlocked = true;
+  }
+
+  public setWorldMode(mode: WorldMode): void {
+    this.worldMode = mode;
+    this.applyWorldModeMix();
+  }
+
+  private applyWorldModeMix(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.droneGain) {
+      this.droneGain.gain.setTargetAtTime(this.worldMode === 'jungle' ? 0.025 : 0.08, now, 0.25);
+    }
+    if (this.jungleBedGain) {
+      this.jungleBedGain.gain.setTargetAtTime(this.worldMode === 'jungle' ? 0.055 : 0, now, 0.25);
+    }
+  }
+
+  private scheduleBirdChirp(): void {
+    if (this.disposed || this.chirpTimer !== null) return;
+    this.chirpTimer = window.setTimeout(() => {
+      this.chirpTimer = null;
+      if (this.disposed || !this.ctx) return;
+      if (this.masterGain && !this.muted && this.worldMode === 'jungle' && this.ctx.state === 'running') {
+        this.playDistantBirdChirp();
+      }
+      this.scheduleBirdChirp();
+    }, 3600 + Math.random() * 5200);
+  }
+
+  private playDistantBirdChirp(): void {
+    if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
+    const notes = Math.random() < 0.5 ? [0, 5] : [0, 4, 7];
+    const baseFreq = 1650 + Math.random() * 750;
+    notes.forEach((semi, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const t = now + idx * (0.09 + Math.random() * 0.04);
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      const f = baseFreq * Math.pow(2, semi / 12);
+      osc.frequency.setValueAtTime(f * 0.92, t);
+      osc.frequency.exponentialRampToValueAtTime(f * 1.14, t + 0.08);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0005, t);
+      g.gain.linearRampToValueAtTime(0.022, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0005, t + 0.14);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    });
   }
 
   public setMuted(muted: boolean): void {
@@ -117,15 +201,17 @@ export class SpaceAudio {
     const step = Math.min(combo, PENTATONIC.length - 1);
     const freq = midiToFreq(this.rootMidi + 12 + PENTATONIC[step]);
 
-    // Crystalline bell tone + soft overtone
+    // Crystalline bell tone (Space) or warm wooden marimba/kalimba tone (Jungle)
+    const isJungle = this.worldMode === 'jungle';
     const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.015, now + 0.16);
+    osc.type = isJungle ? 'triangle' : 'sine';
+    const baseFreq = isJungle ? freq * 0.5 : freq;
+    osc.frequency.setValueAtTime(baseFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(isJungle ? baseFreq * 0.96 : baseFreq * 1.015, now + 0.16);
 
     const osc2 = this.ctx.createOscillator();
-    osc2.type = 'triangle';
-    osc2.frequency.setValueAtTime(freq * 2, now);
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(isJungle ? freq * 1.5 : freq * 2, now);
 
     const g = this.ctx.createGain();
     g.gain.setValueAtTime(0.001, now);
@@ -234,17 +320,18 @@ export class SpaceAudio {
     const now = this.ctx.currentTime;
     [0, 5, 11].forEach((semi, i) => {
       if (!this.ctx || !this.masterGain) return;
+      const t = now + i * 0.02;
       const osc = this.ctx.createOscillator();
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(midiToFreq(this.rootMidi + 19 + semi), now + i * 0.02);
-      osc.frequency.exponentialRampToValueAtTime(180 + i * 90, now + 0.35);
+      osc.frequency.setValueAtTime(midiToFreq(this.rootMidi + 19 + semi), t);
+      osc.frequency.exponentialRampToValueAtTime(180 + i * 90, t + 0.35);
       const g = this.ctx.createGain();
-      g.gain.setValueAtTime(0.18, now);
-      g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+      g.gain.setValueAtTime(0.18, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
       osc.connect(g);
       g.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.4);
+      osc.start(t);
+      osc.stop(t + 0.4);
     });
   }
 
@@ -269,7 +356,7 @@ export class SpaceAudio {
     sub.stop(now + 0.95);
   }
 
-  public playMouseEmote(kind: 'joy' | 'hype' | 'shock' | 'party' | 'love' | 'peace'): void {
+  public playMouseEmote(kind: Exclude<MouseEmote, 'cool'>): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
     const notes =
@@ -309,12 +396,30 @@ export class SpaceAudio {
   }
 
   public dispose(): void {
-    try {
-      this.droneOscs.forEach((o) => o.stop());
-      void this.ctx?.close();
-    } catch {
-      // ignore close errors
+    this.disposed = true;
+    if (this.chirpTimer !== null) {
+      clearTimeout(this.chirpTimer);
+      this.chirpTimer = null;
     }
+    this.droneOscs.forEach((o) => {
+      try {
+        o.stop();
+        o.disconnect();
+      } catch {
+        // already stopped
+      }
+    });
+    this.droneOscs = [];
+    this.ambientSources.forEach((s) => {
+      try {
+        s.stop();
+        s.disconnect();
+      } catch {
+        // already stopped
+      }
+    });
+    this.ambientSources = [];
+    this.ctx?.close().catch(() => {});
     this.ctx = null;
   }
 }

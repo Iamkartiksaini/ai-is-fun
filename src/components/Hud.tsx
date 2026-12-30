@@ -9,7 +9,7 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { ActiveFlightInput, HudSnapshot, HudToast, MouseEmote } from '../game/types';
+import { ActiveFlightInput, HudSnapshot, HudToast, MouseEmote, POWERUP_DURATION } from '../game/types';
 import { Radar } from './Radar';
 import { FlightControls } from './FlightControls';
 
@@ -121,7 +121,9 @@ export const Hud: React.FC<HudProps> = ({
           className="sector-banner"
           style={{ '--banner-glow': hud.galaxyAccent } as React.CSSProperties}
         >
-          <div className="sector-banner-eyebrow">Galaxy Sector {hud.galaxyNumeral}</div>
+          <div className="sector-banner-eyebrow">
+            {hud.worldMode === 'jungle' ? 'Jungle Biome' : 'Galaxy Sector'} {hud.galaxyNumeral}
+          </div>
           <div className="sector-banner-title">{hud.galaxyName}</div>
         </div>
       )}
@@ -178,8 +180,12 @@ export const Hud: React.FC<HudProps> = ({
             </div>
             <div className={`portal-status ${hud.portalActive ? 'ready' : ''}`}>
               {hud.portalActive
-                ? 'Galaxy Gate Open'
-                : `${hud.coresCollected} / ${hud.coresRequired} Star Cores`}
+                ? hud.worldMode === 'jungle'
+                  ? 'Temple Gate Open'
+                  : 'Galaxy Gate Open'
+                : `${hud.coresCollected} / ${hud.coresRequired} ${
+                    hud.worldMode === 'jungle' ? 'Orchids' : 'Star Cores'
+                  }`}
             </div>
           </div>
 
@@ -229,6 +235,7 @@ export const Hud: React.FC<HudProps> = ({
             activeInput={hud.activeInput}
             onInput={onVirtualInput}
             invertPitch={hud.invertPitch}
+            worldMode={hud.worldMode}
           />
         )}
 
@@ -237,11 +244,11 @@ export const Hud: React.FC<HudProps> = ({
           <div className="glass-pill telemetry-block">
             <div className="telemetry-metrics">
               <div className="mini-stat">
-                <span className="eyebrow">Length</span>
+                <span className="eyebrow">{hud.worldMode === 'jungle' ? 'Squad' : 'Length'}</span>
                 <span className="mini-val">{hud.length}</span>
               </div>
               <div className="mini-stat">
-                <span className="eyebrow">Velocity</span>
+                <span className="eyebrow">{hud.worldMode === 'jungle' ? 'Pace' : 'Velocity'}</span>
                 <span className="mini-val">{hud.speed} u/s</span>
               </div>
               <div className="mini-stat">
@@ -250,7 +257,15 @@ export const Hud: React.FC<HudProps> = ({
               </div>
             </div>
             <div className="boost-label-row">
-              <span>{hud.surgeRatio > 0 ? 'Starlight Surge' : 'Boost'}</span>
+              <span>
+                {hud.surgeRatio > 0
+                  ? hud.worldMode === 'jungle'
+                    ? 'Golden Surge'
+                    : 'Starlight Surge'
+                  : hud.worldMode === 'jungle'
+                  ? 'Sprint'
+                  : 'Boost'}
+              </span>
               <span>{Math.round(hud.boost)}%</span>
             </div>
             <div className="boost-track">
@@ -271,12 +286,12 @@ export const Hud: React.FC<HudProps> = ({
               )}
               {hud.magnetRatio > 0 && (
                 <div className="powerup-pill magnet">
-                  <Magnet size={14} /> Magnet {Math.ceil(hud.magnetRatio * 9.5)}s
+                  <Magnet size={14} /> Magnet {Math.ceil(hud.magnetRatio * POWERUP_DURATION.magnet)}s
                 </div>
               )}
               {hud.surgeRatio > 0 && (
                 <div className="powerup-pill surge">
-                  <Zap size={14} /> Surge 2× {Math.ceil(hud.surgeRatio * 7)}s
+                  <Zap size={14} /> Surge 2× {Math.ceil(hud.surgeRatio * POWERUP_DURATION.surge)}s
                 </div>
               )}
             </div>

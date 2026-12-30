@@ -1,14 +1,23 @@
 export type GamePhase = 'menu' | 'playing' | 'paused' | 'warping' | 'gameover';
 
+export type WorldMode = 'space' | 'jungle';
+
 export type PowerupKind = 'shield' | 'magnet' | 'surge';
+
+export const POWERUP_DURATION = {
+  magnet: 9.5,
+  surge: 7.0,
+} as const satisfies Record<Exclude<PowerupKind, 'shield'>, number>;
 
 export interface GalaxyTheme {
   id: string;
+  worldMode?: WorldMode;
   numeral: string;
   name: string;
   subtitle: string;
   bgHex: string;
   fogHex: string;
+  fogDensity?: number;
   coreColor: string;
   armInnerColor: string;
   armOuterColor: string;
@@ -23,6 +32,19 @@ export interface GalaxyTheme {
   snakePrimary: string;
   snakeSecondary: string;
   snakeFin: string;
+  snakeBelly?: string;
+  snakePattern?: string;
+  // Optional jungle atmosphere overrides
+  skyTop?: string;
+  skyHorizon?: string;
+  sunColor?: string;
+  groundA?: string;
+  groundB?: string;
+  riverColor?: string;
+  foliageDark?: string;
+  foliageMid?: string;
+  foliageBright?: string;
+  rayColor?: string;
   coresRequired: number;
   baseSpeed: number;
   asteroidCount: number;
@@ -76,6 +98,7 @@ export interface ActiveFlightInput {
 
 export interface HudSnapshot {
   phase: GamePhase;
+  worldMode: WorldMode;
   score: number;
   highScore: number;
   isNewRecord: boolean;

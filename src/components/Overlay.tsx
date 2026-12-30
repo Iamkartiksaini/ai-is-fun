@@ -1,12 +1,13 @@
 import React from 'react';
-import { ArrowUpDown, Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
-import { HudSnapshot } from '../game/types';
+import { ArrowUpDown, Play, RotateCcw, Sparkles, Trees, Volume2, VolumeX } from 'lucide-react';
+import { HudSnapshot, WorldMode } from '../game/types';
 
 interface OverlayProps {
   hud: HudSnapshot;
   onStart: () => void;
   onResume: () => void;
   onReturnMenu: () => void;
+  onSelectMode: (mode: WorldMode) => void;
   onToggleMute: () => void;
   onToggleInvertPitch: () => void;
   onTogglePointer: () => void;
@@ -18,6 +19,7 @@ export const Overlay: React.FC<OverlayProps> = ({
   onStart,
   onResume,
   onReturnMenu,
+  onSelectMode,
   onToggleMute,
   onToggleInvertPitch,
   onTogglePointer,
@@ -25,22 +27,47 @@ export const Overlay: React.FC<OverlayProps> = ({
 }) => {
   if (hud.phase === 'playing' || hud.phase === 'warping') return null;
 
+  const isJungle = hud.worldMode === 'jungle';
+
   if (hud.phase === 'menu') {
     return (
       <div className="overlay-backdrop" style={{ pointerEvents: 'none' }}>
         <div className="menu-stage">
           <div className="menu-hero">
-            <div className="menu-kicker">Astral Serpent</div>
+            <div className="menu-kicker">
+              {isJungle ? 'Rainforest Free Roam' : 'Astral Serpent'}
+            </div>
             <h1 className="menu-title">OPHIDIA</h1>
             <p className="menu-subtitle">
-              Weave through spiral galaxies. Devour star cores. Cross the awakened gates.
+              {isJungle
+                ? 'Roam freely with your mouse crew. Gather golden orchids. Discover ancient temple ruins.'
+                : 'Weave through spiral galaxies. Devour star cores. Cross the awakened gates.'}
             </p>
           </div>
 
           <div className="menu-cta-block">
+            <div className="mode-toggle" role="group" aria-label="World theme">
+              <button
+                type="button"
+                className={`mode-pill ${isJungle ? 'active jungle' : ''}`}
+                onClick={() => onSelectMode('jungle')}
+              >
+                <Trees size={15} />
+                Jungle
+              </button>
+              <button
+                type="button"
+                className={`mode-pill ${!isJungle ? 'active space' : ''}`}
+                onClick={() => onSelectMode('space')}
+              >
+                <Sparkles size={15} />
+                Space
+              </button>
+            </div>
+
             <button type="button" className="primary-btn" onClick={onStart}>
               <Play size={18} fill="currentColor" />
-              Launch Flight
+              {isJungle ? 'Explore Jungle' : 'Launch Flight'}
             </button>
 
             {hud.highScore > 0 && (
@@ -49,19 +76,25 @@ export const Overlay: React.FC<OverlayProps> = ({
 
             <div className="controls-bar">
               <span className="key-chip">
-                <span className="kbd">WASD</span> / <span className="kbd">Arrows</span> Steer
+                <span className="kbd">WASD</span> / <span className="kbd">Arrows</span> {isJungle ? 'Move' : 'Steer'}
               </span>
               <span className="key-chip">
-                <span className="kbd">Shift</span> / <span className="kbd">Space</span> Boost
+                <span className="kbd">Shift</span> / <span className="kbd">Space</span> {isJungle ? 'Sprint' : 'Boost'}
               </span>
               <span className="key-chip">
-                <span className="kbd">Ctrl</span> / <span className="kbd">C</span> Slow
+                <span className="kbd">Ctrl</span> / <span className="kbd">C</span> {isJungle ? 'Sneak' : 'Slow'}
               </span>
               <span className="key-chip">
-                <span className="kbd">Drag</span> Mouse Glide
+                <span className="kbd">Drag</span> {isJungle ? 'Move' : 'Mouse Glide'}
               </span>
               <span className="key-chip">
-                <span className="kbd">P</span> Pause
+                <span className="kbd">P</span> / <span className="kbd">Esc</span> Pause
+              </span>
+              <span className="key-chip">
+                <span className="kbd">M</span> Mute
+              </span>
+              <span className="key-chip">
+                <span className="kbd">1–6</span> Emotes
               </span>
             </div>
           </div>
@@ -140,11 +173,16 @@ export const Overlay: React.FC<OverlayProps> = ({
   return (
     <div className="overlay-backdrop dimmed">
       <div className="modal-card">
-        <div className="eyebrow">Star-Coil Lost</div>
+        <div className="eyebrow">{isJungle ? 'Canopy Lost' : 'Star-Coil Lost'}</div>
         <h2 className="modal-title" style={{ marginTop: 6 }}>
-          DRIFT ENDED
+          {isJungle ? 'HUNT ENDED' : 'DRIFT ENDED'}
         </h2>
-        <p className="modal-sub">{hud.deathReason || 'Your flight has ended among the stars.'}</p>
+        <p className="modal-sub">
+          {hud.deathReason ||
+            (isJungle
+              ? 'Your journey through the rainforest has ended.'
+              : 'Your flight has ended among the stars.')}
+        </p>
         {hud.isNewRecord && <div className="new-record">New High Score</div>}
 
         <div className="stats-grid">
@@ -153,11 +191,11 @@ export const Overlay: React.FC<OverlayProps> = ({
             <div className="stat-tile-val">{hud.score.toLocaleString()}</div>
           </div>
           <div className="stat-tile">
-            <div className="eyebrow">Galaxies</div>
+            <div className="eyebrow">{isJungle ? 'Biomes' : 'Galaxies'}</div>
             <div className="stat-tile-val">{hud.galaxiesCrossed + 1}</div>
           </div>
           <div className="stat-tile">
-            <div className="eyebrow">Star Cores</div>
+            <div className="eyebrow">{isJungle ? 'Orchids' : 'Star Cores'}</div>
             <div className="stat-tile-val">{hud.totalCoresRun}</div>
           </div>
           <div className="stat-tile">
@@ -169,10 +207,10 @@ export const Overlay: React.FC<OverlayProps> = ({
         <div className="modal-buttons">
           <button type="button" className="primary-btn" onClick={onStart}>
             <RotateCcw size={16} />
-            Fly Again
+            {isJungle ? 'Slither Again' : 'Fly Again'}
           </button>
           <button type="button" className="secondary-btn" onClick={onReturnMenu}>
-            Return to Orbit
+            {isJungle ? 'Return to Canopy' : 'Return to Orbit'}
           </button>
         </div>
       </div>

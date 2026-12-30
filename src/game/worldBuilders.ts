@@ -1,11 +1,14 @@
 import * as THREE from 'three';
-import { GalaxyTheme, MouseEmote, PowerupKind } from './types';
+import { GalaxyTheme, MouseEmote, PowerupKind, WorldMode } from './types';
 import {
   createFlareSpriteTexture,
+  createFurTextures,
   createNebulaTexture,
   createPlanetTexture,
+  createRealisticScaleTextures,
+  createReptileEyeTexture,
   createRingTexture,
-  createScaleBumpTexture,
+  ScaleTextureSet,
 } from './textures';
 
 /* -------------------- SHARED GLSL NOISE HELPERS -------------------- */
@@ -102,7 +105,7 @@ export function buildMilkyWayDome(theme: GalaxyTheme): SkyDomeHandle {
         float dustMask = 1.0 - rift * exp(-abs(lat) * 7.5) * 0.65;
 
         // Subtle warm galactic center glow
-        float centerDir = pow(max(0.0, dot(g, normalize(vec3(0.35, -0.08, -0.93)))), 5.0);
+        float centerDir = pow(max(0.0001, dot(g, normalize(vec3(0.35, -0.08, -0.93)))), 5.0);
         float coreBulge = centerDir * exp(-abs(lat) * 2.8);
 
         vec3 col = uBg;
@@ -201,7 +204,7 @@ export function buildSpiralGalaxy(
         float nFine = fbm(vUv * 6.5 + vec2(uTime * 0.015));
 
         float armWave = cos(twist * uArms + n * 1.45) * 0.5 + 0.5;
-        float arms = pow(armWave, 2.2);
+        float arms = pow(max(0.0001, armWave), 2.2);
         float core = exp(-r * r * 18.0);
         float halo = exp(-r * 2.8);
         float edgeFade = smoothstep(1.0, 0.35, r);
@@ -283,7 +286,6 @@ export function buildSpiralGalaxy(
   const starUniforms = {
     uTime: { value: 0 },
     uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
-    uMap: { value: starTexture },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms: starUniforms,
@@ -542,11 +544,15 @@ export function buildNebulaClouds(theme: GalaxyTheme): { group: THREE.Group; dis
 }
 
 /* -------------------- HERO RINGED PLANET + MOON + FRESNEL ATMOSPHERE -------------------- */
-export function buildHeroPlanet(theme: GalaxyTheme): { group: THREE.Group; dispose: () => void } {
+export function buildHeroPlanet(
+  theme: GalaxyTheme,
+  sharedFlareTex?: THREE.Texture
+): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
   const pTex = createPlanetTexture(theme.planetA, theme.planetB);
   const rTex = createRingTexture(theme.ringColor);
-  const flareTex = createFlareSpriteTexture();
+  const ownsFlareTex = !sharedFlareTex;
+  const flareTex = sharedFlareTex ?? createFlareSpriteTexture();
 
   const planetGeo = new THREE.SphereGeometry(52, 56, 40);
   const planetMat = new THREE.MeshStandardMaterial({
@@ -584,7 +590,7 @@ export function buildHeroPlanet(theme: GalaxyTheme): { group: THREE.Group; dispo
       varying vec3 vNormal;
       varying vec3 vViewDir;
       void main() {
-        float rim = pow(clamp(0.72 - dot(vNormal, vViewDir), 0.0, 1.0), 2.4);
+        float rim = pow(clamp(0.72 - dot(vNormal, vViewDir), 0.0001, 1.0), 2.4);
         gl_FragColor = vec4(uGlow * 1.2, rim * 0.82);
       }
     `,
@@ -650,7 +656,7 @@ export function buildHeroPlanet(theme: GalaxyTheme): { group: THREE.Group; dispo
     dispose: () => {
       pTex.dispose();
       rTex.dispose();
-      flareTex.dispose();
+      if (ownsFlareTex) flareTex.dispose();
       planetGeo.dispose();
       planetMat.dispose();
       atmoGeo.dispose();
@@ -701,7 +707,7 @@ export function buildSecondaryPlanet(theme: GalaxyTheme): { group: THREE.Group; 
       varying vec3 vNormal;
       varying vec3 vViewDir;
       void main() {
-        float rim = pow(clamp(0.72 - dot(vNormal, vViewDir), 0.0, 1.0), 2.5);
+        float rim = pow(clamp(0.72 - dot(vNormal, vViewDir), 0.0001, 1.0), 2.5);
         gl_FragColor = vec4(uGlow * 1.15, rim * 0.72);
       }
     `,
@@ -847,116 +853,291 @@ export function buildGalaxyPortal(innerHex: string, outerHex: string): PortalHan
   };
 }
 
-/* -------------------- SERPENT HEAD -------------------- */
+/* -------------------- REALISTIC SERPENT HEAD -------------------- */
 export interface SerpentHeadHandle {
   group: THREE.Group;
   primaryMat: THREE.MeshStandardMaterial;
   accentMat: THREE.MeshStandardMaterial;
-  eyeMat: THREE.MeshBasicMaterial;
+  eyeMat: THREE.MeshStandardMaterial;
   shieldMesh: THREE.Mesh;
   bumpTex: THREE.Texture;
+  setTheme: (theme: GalaxyTheme) => void;
+  update: (
+    time: number,
+    dt: number,
+    opts: { isBoosting: boolean; jawOpen?: number; forceTongue?: boolean }
+  ) => void;
+  dispose: () => void;
 }
 
 export function buildSerpentHead(theme: GalaxyTheme): SerpentHeadHandle {
   const group = new THREE.Group();
-  const bumpTex = createScaleBumpTexture();
+  const isJungle = theme.worldMode === 'jungle';
+  let scaleSet: ScaleTextureSet = createRealisticScaleTextures({
+    isJungle,
+    primaryHex: theme.snakePrimary,
+    secondaryHex: theme.snakeSecondary,
+    accentHex: theme.snakeFin,
+    bellyHex: theme.snakeBelly ?? '#dcd898',
+    patternHex: theme.snakePattern ?? '#12331b',
+  });
+  scaleSet.map.repeat.set(1, 1);
+  scaleSet.bumpMap.repeat.set(1, 1);
+  scaleSet.roughnessMap.repeat.set(1, 1);
+
+  let eyeTex = createReptileEyeTexture(isJungle ? '#e6b835' : '#8ef5ff', isJungle);
 
   const primaryMat = new THREE.MeshStandardMaterial({
-    color: new THREE.Color(theme.snakePrimary),
+    color: new THREE.Color('#ffffff'),
+    map: scaleSet.map,
+    bumpMap: scaleSet.bumpMap,
+    bumpScale: isJungle ? 0.14 : 0.16,
+    roughnessMap: scaleSet.roughnessMap,
+    roughness: isJungle ? 0.42 : 0.28,
+    metalness: isJungle ? 0.1 : 0.48,
     emissive: new THREE.Color(theme.snakeSecondary),
-    emissiveIntensity: 0.42,
-    metalness: 0.72,
-    roughness: 0.2,
-    bumpMap: bumpTex,
-    bumpScale: 0.22,
+    emissiveIntensity: isJungle ? 0.08 : 0.34,
+  });
+
+  const bellyMat = new THREE.MeshStandardMaterial({
+    color: new THREE.Color(theme.snakeBelly ?? '#dcd898'),
+    roughness: isJungle ? 0.52 : 0.32,
+    metalness: isJungle ? 0.04 : 0.28,
+    emissive: new THREE.Color(theme.snakeSecondary),
+    emissiveIntensity: isJungle ? 0.05 : 0.18,
   });
 
   const accentMat = new THREE.MeshStandardMaterial({
     color: new THREE.Color(theme.snakeFin),
     emissive: new THREE.Color(theme.snakeFin),
-    emissiveIntensity: 1.1,
-    metalness: 0.55,
+    emissiveIntensity: isJungle ? 0.06 : 0.95,
+    metalness: isJungle ? 0.15 : 0.5,
+    roughness: isJungle ? 0.45 : 0.2,
+    transparent: !isJungle,
+    opacity: isJungle ? 1.0 : 0.88,
+    side: THREE.DoubleSide,
+  });
+
+  const eyeMat = new THREE.MeshStandardMaterial({
+    map: eyeTex,
+    roughness: 0.08,
+    metalness: 0.12,
+    emissive: new THREE.Color(isJungle ? '#4d3608' : '#2688a8'),
+    emissiveIntensity: isJungle ? 0.28 : 0.62,
+  });
+
+  const mouthInnerMat = new THREE.MeshStandardMaterial({
+    color: '#7a2530',
+    roughness: 0.5,
+    metalness: 0.02,
+  });
+
+  const tongueMat = new THREE.MeshStandardMaterial({
+    color: '#d92646',
+    emissive: '#6e0d20',
+    emissiveIntensity: 0.35,
+    roughness: 0.28,
+  });
+
+  const fangMat = new THREE.MeshStandardMaterial({
+    color: '#f7f2e6',
     roughness: 0.18,
+    metalness: 0.05,
   });
 
-  const eyeMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color('#fff7c2'),
+  const nostrilMat = new THREE.MeshStandardMaterial({
+    color: '#101410',
+    roughness: 0.85,
   });
 
-  const craniumGeo = new THREE.ConeGeometry(1.18, 3.0, 6);
-  craniumGeo.rotateX(-Math.PI / 2);
-  craniumGeo.scale(1.18, 0.72, 1.0);
-  const cranium = new THREE.Mesh(craniumGeo, primaryMat);
-  cranium.position.set(0, 0.08, -0.95);
-  group.add(cranium);
+  const geos: THREE.BufferGeometry[] = [];
+  const register = <T extends THREE.BufferGeometry>(g: T): T => {
+    geos.push(g);
+    return g;
+  };
 
-  const skullGeo = new THREE.SphereGeometry(1.12, 18, 14);
-  skullGeo.scale(1.06, 0.72, 1.25);
-  const skull = new THREE.Mesh(skullGeo, primaryMat);
-  skull.position.set(0, 0.05, 0.18);
-  group.add(skull);
+  // Upper sculpted viper/boa cranium: broad rear jaw muscles smoothly tapering to rounded snout
+  const upperSkullGeo = register(new THREE.SphereGeometry(1.1, 24, 18));
+  const upPos = upperSkullGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < upPos.count; i++) {
+    let x = upPos.getX(i);
+    let y = upPos.getY(i);
+    let z = upPos.getZ(i);
+    // z < 0 is forward toward snout, z > 0 is back toward neck
+    const frontT = THREE.MathUtils.clamp(-z / 1.1, 0, 1);
+    const backT = THREE.MathUtils.clamp(z / 1.1, 0, 1);
+    // Heart-shaped viper widening at rear cheeks, narrowing smoothly toward snout
+    const widthFactor = 1.18 - frontT * 0.52 + Math.sin(backT * Math.PI * 0.7) * 0.22;
+    const heightFactor = 0.64 - frontT * 0.24;
+    x *= widthFactor;
+    y *= heightFactor;
+    if (y < 0) y *= 0.42; // flat upper palate
+    if (z < 0) z *= 1.65; // elongated realistic snout
+    else z *= 1.25;
+    // Slight brow elevation over eye sockets
+    if (z < -0.25 && z > -1.05 && Math.abs(x) > 0.42 && y > 0.12) {
+      y += 0.11;
+    }
+    upPos.setXYZ(i, x, y, z);
+  }
+  upperSkullGeo.computeVertexNormals();
+  const upperSkull = new THREE.Mesh(upperSkullGeo, primaryMat);
+  upperSkull.position.set(0, 0.14, 0.1);
+  group.add(upperSkull);
 
-  const jawGeo = new THREE.ConeGeometry(0.88, 2.35, 6);
-  jawGeo.rotateX(-Math.PI / 2);
-  jawGeo.scale(1.08, 0.44, 1.0);
-  const jaw = new THREE.Mesh(jawGeo, accentMat);
-  jaw.position.set(0, -0.34, -0.7);
-  group.add(jaw);
+  // Broad muscular neck transition into body ring 0
+  const neckGeo = register(new THREE.CylinderGeometry(0.92, 0.98, 1.5, 20, 4));
+  neckGeo.rotateX(Math.PI / 2);
+  neckGeo.scale(1.06, 0.74, 1.0);
+  const neck = new THREE.Mesh(neckGeo, primaryMat);
+  neck.position.set(0, 0.04, 1.18);
+  group.add(neck);
 
-  const eyeGeo = new THREE.SphereGeometry(0.24, 12, 10);
-  eyeGeo.scale(0.8, 0.58, 1.4);
-  const leftEye = new THREE.Mesh(eyeGeo, eyeMat);
-  leftEye.position.set(-0.78, 0.26, -0.82);
-  leftEye.rotation.y = 0.28;
-  group.add(leftEye);
+  // Prominent supraorbital brow ridges for authentic serpent intensity
+  const browGeo = register(new THREE.CapsuleGeometry(0.11, 0.52, 6, 10));
+  browGeo.rotateX(Math.PI / 2);
+  [-1, 1].forEach((side) => {
+    const brow = new THREE.Mesh(browGeo, primaryMat);
+    brow.position.set(side * 0.76, 0.36, -0.58);
+    brow.rotation.y = side * -0.26;
+    brow.rotation.z = side * 0.22;
+    group.add(brow);
+  });
 
-  const rightEye = new THREE.Mesh(eyeGeo, eyeMat);
-  rightEye.position.set(0.78, 0.26, -0.82);
-  rightEye.rotation.y = -0.28;
-  group.add(rightEye);
+  // Rounded tip lip/rostral scale
+  const rostralGeo = register(new THREE.SphereGeometry(0.46, 16, 12));
+  rostralGeo.scale(1.16, 0.52, 0.85);
+  const rostral = new THREE.Mesh(rostralGeo, primaryMat);
+  rostral.position.set(0, 0.1, -1.55);
+  group.add(rostral);
 
-  const hornGeo = new THREE.ConeGeometry(0.24, 2.45, 7);
-  hornGeo.rotateX(Math.PI * 0.42);
-  const leftHorn = new THREE.Mesh(hornGeo, accentMat);
-  leftHorn.position.set(-0.72, 0.68, 1.05);
-  leftHorn.rotation.z = 0.42;
-  group.add(leftHorn);
+  // Nostril pits & subtle labial heat pits
+  const pitGeo = register(new THREE.SphereGeometry(0.068, 8, 6));
+  [-1, 1].forEach((side) => {
+    const nostril = new THREE.Mesh(pitGeo, nostrilMat);
+    nostril.position.set(side * 0.29, 0.19, -1.48);
+    nostril.scale.set(0.85, 0.7, 1.15);
+    group.add(nostril);
+    // Subtle cheek heat pits (classic emerald tree boa detail)
+    [0, 1, 2].forEach((p) => {
+      const heat = new THREE.Mesh(pitGeo, nostrilMat);
+      heat.scale.set(0.32, 0.48, 0.45);
+      heat.position.set(side * (0.48 + p * 0.1), 0.02, -1.24 + p * 0.2);
+      group.add(heat);
+    });
+  });
 
-  const rightHorn = new THREE.Mesh(hornGeo, accentMat);
-  rightHorn.position.set(0.72, 0.68, 1.05);
-  rightHorn.rotation.z = -0.42;
-  group.add(rightHorn);
+  // Glossy domed eyes oriented outward/forward with vertical slit pupils!
+  const eyeGeo = register(new THREE.SphereGeometry(0.24, 18, 14));
+  [-1, 1].forEach((side) => {
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(side * 0.74, 0.23, -0.66);
+    // SphereGeometry u=0.5 faces +X; rotate +X outward & slightly forward (-Z)
+    eye.rotation.y = side === -1 ? Math.PI - 0.39 : 0.39;
+    eye.rotation.x = 0.08;
+    eye.scale.set(0.95, 0.92, 0.95);
+    group.add(eye);
+  });
 
-  const crestGeo = new THREE.ConeGeometry(0.22, 1.9, 5);
-  crestGeo.rotateX(Math.PI * 0.34);
-  const crest = new THREE.Mesh(crestGeo, accentMat);
-  crest.position.set(0, 0.85, 0.72);
-  group.add(crest);
+  // Articulated lower jaw pivot
+  const jawPivot = new THREE.Group();
+  jawPivot.position.set(0, -0.04, 0.52);
+  group.add(jawPivot);
+
+  const lowerJawGeo = register(new THREE.SphereGeometry(0.92, 20, 14));
+  const jPos = lowerJawGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < jPos.count; i++) {
+    let x = jPos.getX(i);
+    let y = jPos.getY(i);
+    let z = jPos.getZ(i);
+    const frontT = THREE.MathUtils.clamp(-z / 0.92, 0, 1);
+    x *= 1.06 - frontT * 0.48;
+    y *= y > 0 ? 0.14 : 0.42;
+    z *= z < 0 ? 1.98 : 0.85;
+    jPos.setXYZ(i, x, y, z);
+  }
+  lowerJawGeo.computeVertexNormals();
+  const lowerJaw = new THREE.Mesh(lowerJawGeo, bellyMat);
+  lowerJaw.position.set(0, -0.1, -0.36);
+  jawPivot.add(lowerJaw);
+
+  // Subtle pinkish inner mouth lining (visible when jaw opens)
+  const palateGeo = register(new THREE.SphereGeometry(0.68, 12, 10));
+  palateGeo.scale(0.82, 0.16, 1.4);
+  const palate = new THREE.Mesh(palateGeo, mouthInnerMat);
+  palate.position.set(0, 0.0, -0.82);
+  jawPivot.add(palate);
+
+  // Tiny curved upper fangs (tucked neatly under upper lip)
+  const fangGeo = register(new THREE.ConeGeometry(0.055, 0.34, 8));
+  fangGeo.rotateX(Math.PI);
+  [-0.3, 0.3].forEach((x) => {
+    const fang = new THREE.Mesh(fangGeo, fangMat);
+    fang.position.set(x, -0.08, -1.16);
+    fang.rotation.x = 0.22;
+    group.add(fang);
+  });
+
+  // Animated flickering forked crimson tongue!
+  const tonguePivot = new THREE.Group();
+  tonguePivot.position.set(0, -0.02, -1.42);
+  group.add(tonguePivot);
+
+  const tongueStemGeo = register(new THREE.CylinderGeometry(0.024, 0.036, 1.05, 6));
+  tongueStemGeo.rotateX(Math.PI / 2);
+  tongueStemGeo.translate(0, 0, -0.52);
+  const tongueStem = new THREE.Mesh(tongueStemGeo, tongueMat);
+  tonguePivot.add(tongueStem);
+
+  const forkGeo = register(new THREE.ConeGeometry(0.022, 0.42, 6));
+  forkGeo.rotateX(-Math.PI / 2);
+  forkGeo.translate(0, 0, -0.2);
+  [-1, 1].forEach((side) => {
+    const fork = new THREE.Mesh(forkGeo, tongueMat);
+    fork.position.set(0, 0, -0.96);
+    fork.rotation.y = side * 0.34;
+    tonguePivot.add(fork);
+  });
+  tonguePivot.visible = false;
+
+  // Sleek Space-only astral crests & fins (hidden in Jungle mode for realistic reptile look!)
+  const spaceAccents = new THREE.Group();
+  spaceAccents.visible = !isJungle;
+  group.add(spaceAccents);
+
+  const hornGeo = register(new THREE.ConeGeometry(0.18, 2.15, 8));
+  hornGeo.rotateX(Math.PI * 0.44);
+  [-1, 1].forEach((side) => {
+    const horn = new THREE.Mesh(hornGeo, accentMat);
+    horn.position.set(side * 0.64, 0.54, 0.85);
+    horn.rotation.z = side * 0.38;
+    spaceAccents.add(horn);
+  });
 
   const wingShape = new THREE.Shape();
   wingShape.moveTo(0, 0);
-  wingShape.quadraticCurveTo(1.2, 0.55, 2.25, -0.25);
-  wingShape.quadraticCurveTo(1.3, -0.5, 0, -0.32);
+  wingShape.quadraticCurveTo(1.15, 0.48, 2.1, -0.22);
+  wingShape.quadraticCurveTo(1.15, -0.44, 0, -0.28);
   wingShape.closePath();
-  const wingGeo = new THREE.ExtrudeGeometry(wingShape, {
-    depth: 0.08,
-    bevelEnabled: false,
-  });
+  const wingGeo = register(
+    new THREE.ExtrudeGeometry(wingShape, { depth: 0.06, bevelEnabled: false })
+  );
   const leftWing = new THREE.Mesh(wingGeo, accentMat);
-  leftWing.position.set(-0.68, -0.02, 0.05);
-  leftWing.rotation.y = Math.PI + 0.58;
-  leftWing.rotation.x = 0.18;
-  group.add(leftWing);
+  leftWing.position.set(-0.72, 0.04, 0.16);
+  leftWing.rotation.y = Math.PI + 0.52;
+  leftWing.rotation.x = 0.16;
+  spaceAccents.add(leftWing);
 
   const rightWing = new THREE.Mesh(wingGeo, accentMat);
-  rightWing.position.set(0.68, -0.02, 0.05);
-  rightWing.rotation.y = -0.58;
-  rightWing.rotation.x = 0.18;
-  group.add(rightWing);
+  rightWing.position.set(0.72, 0.04, 0.16);
+  rightWing.rotation.y = -0.52;
+  rightWing.rotation.x = 0.16;
+  spaceAccents.add(rightWing);
 
-  const shieldGeo = new THREE.IcosahedronGeometry(2.85, 2);
+  // Protective energy/dewdrop shield sphere
+  const shieldGeo = register(new THREE.IcosahedronGeometry(2.85, 2));
   const shieldMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color('#5efcc6'),
+    color: new THREE.Color(isJungle ? '#9effc8' : '#5efcc6'),
     transparent: true,
     opacity: 0.22,
     wireframe: true,
@@ -967,7 +1148,314 @@ export function buildSerpentHead(theme: GalaxyTheme): SerpentHeadHandle {
   shieldMesh.visible = false;
   group.add(shieldMesh);
 
-  return { group, primaryMat, accentMat, eyeMat, shieldMesh, bumpTex };
+  let tongueCooldown = 1.6;
+  let tongueActive = 0;
+  let currentJaw = 0;
+
+  const setTheme = (nextTheme: GalaxyTheme) => {
+    const nextJungle = nextTheme.worldMode === 'jungle';
+    const nextSet = createRealisticScaleTextures({
+      isJungle: nextJungle,
+      primaryHex: nextTheme.snakePrimary,
+      secondaryHex: nextTheme.snakeSecondary,
+      accentHex: nextTheme.snakeFin,
+      bellyHex: nextTheme.snakeBelly ?? '#dcd898',
+      patternHex: nextTheme.snakePattern ?? '#12331b',
+    });
+    scaleSet.map.dispose();
+    scaleSet.bumpMap.dispose();
+    scaleSet.roughnessMap.dispose();
+    scaleSet = nextSet;
+
+    const nextEye = createReptileEyeTexture(nextJungle ? '#e6b835' : '#8ef5ff', nextJungle);
+    eyeTex.dispose();
+    eyeTex = nextEye;
+
+    primaryMat.map = scaleSet.map;
+    primaryMat.bumpMap = scaleSet.bumpMap;
+    primaryMat.roughnessMap = scaleSet.roughnessMap;
+    primaryMat.bumpScale = nextJungle ? 0.14 : 0.16;
+    primaryMat.roughness = nextJungle ? 0.42 : 0.28;
+    primaryMat.metalness = nextJungle ? 0.1 : 0.48;
+    primaryMat.emissive.set(nextTheme.snakeSecondary);
+    primaryMat.emissiveIntensity = nextJungle ? 0.08 : 0.34;
+    primaryMat.needsUpdate = true;
+
+    bellyMat.color.set(nextTheme.snakeBelly ?? '#dcd898');
+    bellyMat.roughness = nextJungle ? 0.52 : 0.32;
+    bellyMat.metalness = nextJungle ? 0.04 : 0.28;
+    bellyMat.emissive.set(nextTheme.snakeSecondary);
+    bellyMat.emissiveIntensity = nextJungle ? 0.05 : 0.18;
+
+    accentMat.color.set(nextTheme.snakeFin);
+    accentMat.emissive.set(nextTheme.snakeFin);
+    accentMat.emissiveIntensity = nextJungle ? 0.06 : 0.95;
+    accentMat.transparent = !nextJungle;
+    accentMat.opacity = nextJungle ? 1.0 : 0.88;
+
+    eyeMat.map = eyeTex;
+    eyeMat.emissive.set(nextJungle ? '#4d3608' : '#2688a8');
+    eyeMat.emissiveIntensity = nextJungle ? 0.28 : 0.62;
+    eyeMat.needsUpdate = true;
+
+    spaceAccents.visible = !nextJungle;
+    shieldMat.color.set(nextJungle ? '#9effc8' : '#5efcc6');
+  };
+
+  return {
+    group,
+    primaryMat,
+    accentMat,
+    eyeMat,
+    shieldMesh,
+    bumpTex: scaleSet.bumpMap,
+    setTheme,
+    update: (time, dt, opts) => {
+      // Rhythmic flickering forked tongue
+      if (opts.forceTongue && tongueActive <= 0) {
+        tongueActive = 0.55;
+      }
+      if (tongueActive > 0) {
+        tongueActive -= dt;
+        const p = 1 - Math.max(0, tongueActive) / 0.55;
+        const extend = Math.sin(p * Math.PI);
+        tonguePivot.visible = extend > 0.05;
+        tonguePivot.scale.set(1, 1, 0.2 + extend * 1.15);
+        tonguePivot.rotation.x = Math.sin(time * 42) * 0.22;
+        tonguePivot.rotation.y = Math.sin(time * 18) * 0.1;
+      } else {
+        tonguePivot.visible = false;
+        tongueCooldown -= dt * (opts.isBoosting ? 1.6 : 1.0);
+        if (tongueCooldown <= 0) {
+          tongueActive = 0.55;
+          tongueCooldown = 2.0 + Math.random() * 2.6;
+        }
+      }
+
+      // Articulated jaw subtly opens when boosting or snapping a core
+      const targetJaw = THREE.MathUtils.clamp(
+        (opts.jawOpen ?? 0) + (opts.isBoosting ? 0.08 : 0) + Math.sin(time * 2.4) * 0.015,
+        0,
+        0.52
+      );
+      currentJaw = THREE.MathUtils.lerp(currentJaw, targetJaw, Math.min(1, dt * 12));
+      // Negative X rotation swings the -Z lower jaw DOWNWARD to open the mouth!
+      jawPivot.rotation.x = -currentJaw;
+    },
+    dispose: () => {
+      geos.forEach((g) => g.dispose());
+      scaleSet.map.dispose();
+      scaleSet.bumpMap.dispose();
+      scaleSet.roughnessMap.dispose();
+      eyeTex.dispose();
+      primaryMat.dispose();
+      bellyMat.dispose();
+      accentMat.dispose();
+      eyeMat.dispose();
+      mouthInnerMat.dispose();
+      tongueMat.dispose();
+      fangMat.dispose();
+      nostrilMat.dispose();
+      shieldMat.dispose();
+    },
+  };
+}
+
+/* -------------------- SEAMLESS LOFTED SERPENT BODY -------------------- */
+export interface SerpentBodyHandle {
+  mesh: THREE.Mesh;
+  material: THREE.MeshStandardMaterial;
+  setTheme: (theme: GalaxyTheme) => void;
+  update: (
+    centers: THREE.Vector3[],
+    quats: THREE.Quaternion[],
+    activeCount: number,
+    time: number,
+    isBoosting: boolean
+  ) => void;
+  dispose: () => void;
+}
+
+/**
+ * High-resolution seamless tapered snake body tube with flattened ventral belly,
+ * subtle dorsal ridge, and continuous overlapping scale UV mapping.
+ */
+export function buildSerpentBody(
+  maxRings: number,
+  radialSegs: number,
+  theme: GalaxyTheme
+): SerpentBodyHandle {
+  const isJungle = theme.worldMode === 'jungle';
+  let scaleSet = createRealisticScaleTextures({
+    isJungle,
+    primaryHex: theme.snakePrimary,
+    secondaryHex: theme.snakeSecondary,
+    accentHex: theme.snakeFin,
+    bellyHex: theme.snakeBelly ?? '#dcd898',
+    patternHex: theme.snakePattern ?? '#12331b',
+  });
+  scaleSet.map.repeat.set(1, 1);
+  scaleSet.bumpMap.repeat.set(1, 1);
+  scaleSet.roughnessMap.repeat.set(1, 1);
+
+  const vertCount = maxRings * (radialSegs + 1);
+  const positions = new Float32Array(vertCount * 3);
+  const normals = new Float32Array(vertCount * 3);
+  const uvs = new Float32Array(vertCount * 2);
+
+  for (let r = 0; r < maxRings; r++) {
+    const v = r * 0.22; // tiles scale pattern evenly along body
+    for (let s = 0; s <= radialSegs; s++) {
+      const idx = r * (radialSegs + 1) + s;
+      // U = 0/1 is ventral bottom, U = 0.5 is dorsal top spine
+      uvs[idx * 2] = s / radialSegs;
+      uvs[idx * 2 + 1] = v;
+    }
+  }
+
+  const indices: number[] = [];
+  for (let r = 0; r < maxRings - 1; r++) {
+    for (let s = 0; s < radialSegs; s++) {
+      const a = r * (radialSegs + 1) + s;
+      const b = a + 1;
+      const c = (r + 1) * (radialSegs + 1) + s;
+      const d = c + 1;
+      // Outward-facing winding: (b - a) x (c - a) points outward around all 360 degrees
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.setDrawRange(0, 0);
+
+  const material = new THREE.MeshStandardMaterial({
+    color: '#ffffff',
+    map: scaleSet.map,
+    bumpMap: scaleSet.bumpMap,
+    bumpScale: isJungle ? 0.16 : 0.18,
+    roughnessMap: scaleSet.roughnessMap,
+    roughness: isJungle ? 0.44 : 0.28,
+    metalness: isJungle ? 0.08 : 0.46,
+    emissive: new THREE.Color(theme.snakeSecondary),
+    emissiveIntensity: isJungle ? 0.06 : 0.3,
+  });
+
+  const mesh = new THREE.Mesh(geo, material);
+  mesh.frustumCulled = false;
+
+  const tmpRight = new THREE.Vector3();
+  const tmpUp = new THREE.Vector3();
+  const tmpP = new THREE.Vector3();
+  const tmpN = new THREE.Vector3();
+
+  // Precompute cross-section profile starting at bottom (-Y) going up to top (+Y) and back down (-Y)
+  // U=0 -> bottom, U=0.5 -> dorsal spine peak, U=1 -> bottom
+  const profX: number[] = [];
+  const profY: number[] = [];
+  const profNx: number[] = [];
+  const profNy: number[] = [];
+  for (let s = 0; s <= radialSegs; s++) {
+    const theta = (s / radialSegs) * Math.PI * 2; // 0 = bottom (-Y), PI = top (+Y)
+    const sinT = Math.sin(theta);
+    const cosT = -Math.cos(theta); // -1 at bottom, +1 at top
+    // Realistic serpent cross-section: gently flattened belly, slightly arched muscular dorsal ridge
+    const px = sinT * 1.04;
+    let py = cosT * (cosT < 0 ? 0.64 : 0.9);
+    if (cosT > 0.7) py += (cosT - 0.7) * 0.22; // subtle dorsal keel
+    profX.push(px);
+    profY.push(py);
+  }
+  for (let s = 0; s <= radialSegs; s++) {
+    const prev = (s - 1 + radialSegs) % radialSegs;
+    const next = (s + 1) % radialSegs;
+    const tx = profX[next] - profX[prev];
+    const ty = profY[next] - profY[prev];
+    const nx = ty;
+    const ny = -tx;
+    const len = Math.hypot(nx, ny) || 1;
+    profNx.push(nx / len);
+    profNy.push(ny / len);
+  }
+
+  const setTheme = (nextTheme: GalaxyTheme) => {
+    const nextJungle = nextTheme.worldMode === 'jungle';
+    const nextSet = createRealisticScaleTextures({
+      isJungle: nextJungle,
+      primaryHex: nextTheme.snakePrimary,
+      secondaryHex: nextTheme.snakeSecondary,
+      accentHex: nextTheme.snakeFin,
+      bellyHex: nextTheme.snakeBelly ?? '#dcd898',
+      patternHex: nextTheme.snakePattern ?? '#12331b',
+    });
+    scaleSet.map.dispose();
+    scaleSet.bumpMap.dispose();
+    scaleSet.roughnessMap.dispose();
+    scaleSet = nextSet;
+
+    material.map = scaleSet.map;
+    material.bumpMap = scaleSet.bumpMap;
+    material.roughnessMap = scaleSet.roughnessMap;
+    material.bumpScale = nextJungle ? 0.16 : 0.18;
+    material.roughness = nextJungle ? 0.44 : 0.28;
+    material.metalness = nextJungle ? 0.08 : 0.46;
+    material.emissive.set(nextTheme.snakeSecondary);
+    material.emissiveIntensity = nextJungle ? 0.06 : 0.3;
+    material.needsUpdate = true;
+  };
+
+  return {
+    mesh,
+    material,
+    setTheme,
+    update: (centers, quats, activeCount, time, isBoosting) => {
+      const rings = Math.min(maxRings, Math.max(2, activeCount));
+      const posAttr = geo.attributes.position as THREE.BufferAttribute;
+      const nrmAttr = geo.attributes.normal as THREE.BufferAttribute;
+
+      for (let r = 0; r < rings; r++) {
+        const t = r / Math.max(1, rings - 1);
+        // Natural snake muscular taper: thick muscular mid-body tapering smoothly to fine whip tail!
+        const neckPinch = r < 2 ? 0.9 + r * 0.07 : 1.0;
+        const bodyThick =
+          t < 0.32
+            ? THREE.MathUtils.lerp(0.95, 1.08, t / 0.32)
+            : THREE.MathUtils.lerp(1.08, 0.055, Math.pow((t - 0.32) / 0.68, 1.18));
+        // Subtle rhythmic breathing wave along the torso
+        const breath = 1 + Math.sin(time * (isBoosting ? 8.5 : 3.2) - r * 0.35) * (t < 0.6 ? 0.025 : 0.008);
+        const radius = bodyThick * neckPinch * breath;
+
+        tmpRight.set(1, 0, 0).applyQuaternion(quats[r]);
+        tmpUp.set(0, 1, 0).applyQuaternion(quats[r]);
+        const c = centers[r];
+
+        for (let s = 0; s <= radialSegs; s++) {
+          const idx = r * (radialSegs + 1) + s;
+          const ox = profX[s] * radius;
+          const oy = profY[s] * radius;
+          tmpP.copy(c).addScaledVector(tmpRight, ox).addScaledVector(tmpUp, oy);
+          posAttr.setXYZ(idx, tmpP.x, tmpP.y, tmpP.z);
+
+          tmpN.copy(tmpRight).multiplyScalar(profNx[s]).addScaledVector(tmpUp, profNy[s]).normalize();
+          nrmAttr.setXYZ(idx, tmpN.x, tmpN.y, tmpN.z);
+        }
+      }
+
+      posAttr.needsUpdate = true;
+      nrmAttr.needsUpdate = true;
+      geo.setDrawRange(0, (rings - 1) * radialSegs * 6);
+    },
+    dispose: () => {
+      geo.dispose();
+      scaleSet.map.dispose();
+      scaleSet.bumpMap.dispose();
+      scaleSet.roughnessMap.dispose();
+      material.dispose();
+    },
+  };
 }
 
 /* -------------------- ASTEROIDS, POWERUPS, MINES -------------------- */
@@ -1383,10 +1871,11 @@ export function buildSatelliteMesh(accentHex: string, flareTex: THREE.Texture): 
   };
 }
 
-/* -------------------- MINIATURE MOUSE RIDER ("PIPPIN") -------------------- */
+/* -------------------- REALISTIC MINIATURE MOUSE RIDER ("PIPPIN") -------------------- */
 export interface MouseRiderHandle {
   group: THREE.Group;
   anchor: THREE.Object3D; // Marker right above Pippin's head for 3D emoji bubble projection
+  setGearMode: (mode: WorldMode) => void;
   update: (
     time: number,
     dt: number,
@@ -1395,6 +1884,8 @@ export interface MouseRiderHandle {
       emoteProgress: number; // 0..1 while cinematic emote is playing
       isBoosting: boolean;
       bankRoll: number;
+      moveSpeed?: number; // 0 = idle standing, ~1 = walking/running, ~1.5 = sprinting
+      walkPhase?: number; // continuous gait phase in radians
     }
   ) => void;
   dispose: () => void;
@@ -1405,272 +1896,443 @@ export interface MouseRiderOptions {
   vestHex?: string;
   scarfHex?: string;
   isBuddy?: boolean;
+  worldMode?: WorldMode;
 }
 
 export function buildMouseRider(options?: MouseRiderOptions): MouseRiderHandle {
   const isBuddy = Boolean(options?.isBuddy);
+  let gearMode: WorldMode = options?.worldMode ?? 'space';
   const group = new THREE.Group();
   const rig = new THREE.Group(); // animated body rig for jumps, flips & twirls
   group.add(rig);
 
   const geos: THREE.BufferGeometry[] = [];
   const mats: THREE.Material[] = [];
+  const furColorHex = options?.furHex ?? '#f4eee6';
+  const furTex = createFurTextures(furColorHex);
 
   const furMat = new THREE.MeshStandardMaterial({
-    color: options?.furHex ?? '#f8f4ee',
-    emissive: isBuddy ? '#2a2f3a' : '#3e3530',
-    emissiveIntensity: 0.28,
-    roughness: 0.72,
-    metalness: 0.04,
+    color: '#ffffff',
+    map: furTex.map,
+    bumpMap: furTex.bumpMap,
+    bumpScale: 0.05,
+    emissive: isBuddy ? '#1d222b' : '#2e2620',
+    emissiveIntensity: 0.14,
+    roughness: 0.86,
+    metalness: 0.02,
+  });
+  const bellyFurMat = new THREE.MeshStandardMaterial({
+    color: isBuddy ? '#cfd5e0' : '#fff8f0',
+    bumpMap: furTex.bumpMap,
+    bumpScale: 0.03,
+    roughness: 0.88,
   });
   const pinkMat = new THREE.MeshStandardMaterial({
-    color: '#ff9eb2',
-    emissive: '#6e2c3b',
-    emissiveIntensity: 0.28,
-    roughness: 0.65,
+    color: '#eea0ad',
+    emissive: '#4d1f29',
+    emissiveIntensity: 0.14,
+    roughness: 0.58,
+  });
+  const innerEarMat = new THREE.MeshStandardMaterial({
+    color: '#e895a8',
+    emissive: '#59202e',
+    emissiveIntensity: 0.18,
+    roughness: 0.62,
+    side: THREE.DoubleSide,
   });
   const vestMat = new THREE.MeshStandardMaterial({
-    color: options?.vestHex ?? (isBuddy ? '#59667a' : '#e63956'),
-    emissive: isBuddy ? '#1d2430' : '#591122',
-    emissiveIntensity: 0.32,
-    roughness: 0.58,
+    color: options?.vestHex ?? (isBuddy ? '#59667a' : '#d6344f'),
+    emissive: isBuddy ? '#171c26' : '#4a0f1c',
+    emissiveIntensity: 0.18,
+    roughness: 0.64,
+  });
+  const jungleVestMat = new THREE.MeshStandardMaterial({
+    color: isBuddy ? '#6e7350' : '#85784c',
+    roughness: 0.78,
+  });
+  const hatMat = new THREE.MeshStandardMaterial({
+    color: isBuddy ? '#a89468' : '#c9b27c',
+    roughness: 0.82,
+  });
+  const hatBandMat = new THREE.MeshStandardMaterial({
+    color: isBuddy ? '#3d6338' : '#2f6e3a',
+    roughness: 0.68,
+  });
+  const satchelMat = new THREE.MeshStandardMaterial({
+    color: '#5d472c',
+    roughness: 0.72,
   });
   const scarfMat = new THREE.MeshStandardMaterial({
     color: options?.scarfHex ?? '#ff5268',
     emissive: options?.scarfHex ?? '#991b30',
-    emissiveIntensity: isBuddy ? 0.38 : 0.55,
-    roughness: 0.48,
+    emissiveIntensity: isBuddy ? 0.2 : 0.32,
+    roughness: 0.56,
     side: THREE.DoubleSide,
   });
   const jeanMat = new THREE.MeshStandardMaterial({
     color: '#2c5da8',
-    roughness: 0.7,
+    roughness: 0.76,
   });
   const bootMat = new THREE.MeshStandardMaterial({
-    color: '#6e3f23',
-    roughness: 0.65,
+    color: '#5c341d',
+    roughness: 0.72,
   });
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#141418' });
+  const irisMat = new THREE.MeshStandardMaterial({
+    color: '#211812',
+    roughness: 0.08,
+    metalness: 0.12,
+  });
   const sparkleMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+  const eyelidMat = furMat;
   const goggleStrapMat = new THREE.MeshStandardMaterial({
     color: '#3a2b20',
-    roughness: 0.6,
+    roughness: 0.65,
   });
   const goggleLensMat = new THREE.MeshStandardMaterial({
     color: '#7af7ff',
     emissive: '#32e6f5',
-    emissiveIntensity: 1.0,
+    emissiveIntensity: 0.9,
     metalness: 0.7,
     roughness: 0.15,
   });
   const buttonMat = new THREE.MeshStandardMaterial({
-    color: '#ffd975',
-    emissive: '#996b14',
-    emissiveIntensity: 0.45,
-    metalness: 0.85,
-    roughness: 0.2,
+    color: '#e5bf5e',
+    emissive: '#755310',
+    emissiveIntensity: 0.28,
+    metalness: 0.82,
+    roughness: 0.22,
   });
   mats.push(
     furMat,
+    bellyFurMat,
     pinkMat,
+    innerEarMat,
     vestMat,
+    jungleVestMat,
+    hatMat,
+    hatBandMat,
+    satchelMat,
     scarfMat,
     jeanMat,
     bootMat,
-    eyeMat,
+    irisMat,
     sparkleMat,
     goggleStrapMat,
     goggleLensMat,
     buttonMat
   );
 
-  // Cute boots/legs straddling the serpent ridge
-  const legGeo = new THREE.CylinderGeometry(0.11, 0.1, 0.46, 10);
-  const bootGeo = new THREE.BoxGeometry(0.18, 0.14, 0.28);
-  geos.push(legGeo, bootGeo);
-  [-0.24, 0.24].forEach((x) => {
-    const leg = new THREE.Mesh(legGeo, jeanMat);
-    leg.position.set(x, 0.18, 0.06);
-    leg.rotation.z = x < 0 ? 0.35 : -0.35;
-    rig.add(leg);
-    const boot = new THREE.Mesh(bootGeo, bootMat);
-    boot.position.set(x * 1.28, 0.02, -0.02);
-    rig.add(boot);
-  });
+  // Articulated hip pivots with thighs, legs, and boots for lively walking/running stride
+  const thighGeo = new THREE.SphereGeometry(0.16, 12, 10);
+  thighGeo.scale(0.86, 1.15, 1.18);
+  const legGeo = new THREE.CylinderGeometry(0.09, 0.08, 0.36, 10);
+  const bootGeo = new THREE.CapsuleGeometry(0.075, 0.14, 6, 10);
+  bootGeo.rotateX(Math.PI / 2);
+  geos.push(thighGeo, legGeo, bootGeo);
+  const legPivots: THREE.Group[] = [];
+  [-0.22, 0.22].forEach((x) => {
+    const sign = x < 0 ? -1 : 1;
+    const pivot = new THREE.Group();
+    pivot.position.set(x * 1.04, 0.34, 0.08);
+    rig.add(pivot);
 
-  // Cozy Stuart Little crimson aviator jacket/torso
-  const torsoGeo = new THREE.CapsuleGeometry(0.29, 0.34, 8, 14);
-  geos.push(torsoGeo);
+    const thigh = new THREE.Mesh(thighGeo, furMat);
+    thigh.position.set(0, -0.02, 0.04);
+    pivot.add(thigh);
+    const leg = new THREE.Mesh(legGeo, jeanMat);
+    leg.position.set(sign * 0.01, -0.18, -0.04);
+    leg.rotation.z = x < 0 ? 0.22 : -0.22;
+    pivot.add(leg);
+    const boot = new THREE.Mesh(bootGeo, bootMat);
+    boot.position.set(sign * 0.06, -0.32, -0.14);
+    pivot.add(boot);
+
+    legPivots.push(pivot);
+  });
+  const [leftLegPivot, rightLegPivot] = legPivots;
+
+  // Natural pear-shaped furry mouse torso + soft chest belly patch
+  const torsoGeo = new THREE.SphereGeometry(0.32, 18, 16);
+  torsoGeo.scale(0.95, 1.16, 0.96);
+  const bellyGeo = new THREE.SphereGeometry(0.24, 14, 12);
+  bellyGeo.scale(0.88, 1.1, 0.62);
+  geos.push(torsoGeo, bellyGeo);
+
   const torso = new THREE.Mesh(torsoGeo, vestMat);
-  torso.position.set(0, 0.56, 0);
+  torso.position.set(0, 0.56, 0.02);
   rig.add(torso);
 
-  // Gold jacket buttons
-  const btnGeo = new THREE.SphereGeometry(0.045, 8, 6);
+  const bellyPatch = new THREE.Mesh(bellyGeo, bellyFurMat);
+  bellyPatch.position.set(0, 0.54, -0.17);
+  rig.add(bellyPatch);
+
+  // Brass jacket buttons
+  const btnGeo = new THREE.SphereGeometry(0.036, 8, 6);
   geos.push(btnGeo);
-  [0.44, 0.6].forEach((y) => {
+  [0.44, 0.58, 0.72].forEach((y) => {
     const b = new THREE.Mesh(btnGeo, buttonMat);
     b.position.set(0, y, -0.28);
     rig.add(b);
   });
 
-  // Head pivot
+  // Jungle-only mossy cross-body explorer satchel
+  const jungleBodyGear = new THREE.Group();
+  const strapGeo = new THREE.TorusGeometry(0.33, 0.03, 6, 20);
+  const bagGeo = new THREE.BoxGeometry(0.2, 0.18, 0.12);
+  geos.push(strapGeo, bagGeo);
+  const strap = new THREE.Mesh(strapGeo, satchelMat);
+  strap.position.set(0, 0.58, 0.01);
+  strap.rotation.set(0.25, 0.15, 0.68);
+  jungleBodyGear.add(strap);
+  const bag = new THREE.Mesh(bagGeo, satchelMat);
+  bag.position.set(0.28, 0.42, 0.1);
+  bag.rotation.z = -0.24;
+  jungleBodyGear.add(bag);
+  rig.add(jungleBodyGear);
+
+  // Head pivot with organic sculpted teardrop mouse cranium & cheeks
   const headPivot = new THREE.Group();
-  headPivot.position.set(0, 1.0, -0.02);
+  headPivot.position.set(0, 0.99, -0.02);
   rig.add(headPivot);
 
-  const headGeo = new THREE.SphereGeometry(0.35, 18, 14);
+  const headGeo = new THREE.SphereGeometry(0.33, 22, 18);
+  const hPos = headGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < hPos.count; i++) {
+    let x = hPos.getX(i);
+    let y = hPos.getY(i);
+    let z = hPos.getZ(i);
+    // Slightly fuller cheeks, gentle taper toward brow
+    if (z < 0) {
+      const f = THREE.MathUtils.clamp(-z / 0.33, 0, 1);
+      x *= 1.0 - f * 0.18;
+      y *= 1.0 - f * 0.1;
+    }
+    if (y < 0 && z < 0.05) x *= 1.08; // cute soft jaw/cheek fluff
+    hPos.setXYZ(i, x, y, z);
+  }
+  headGeo.computeVertexNormals();
   geos.push(headGeo);
   const head = new THREE.Mesh(headGeo, furMat);
   headPivot.add(head);
 
-  // Cute pointed mouse snout
-  const snoutGeo = new THREE.ConeGeometry(0.2, 0.38, 12);
-  snoutGeo.rotateX(-Math.PI / 2);
+  // Smooth organic tapered muzzle (no sharp cone seam!)
+  const snoutGeo = new THREE.SphereGeometry(0.21, 16, 12);
+  snoutGeo.scale(0.92, 0.72, 1.48);
   geos.push(snoutGeo);
   const snout = new THREE.Mesh(snoutGeo, furMat);
-  snout.position.set(0, -0.05, -0.34);
+  snout.position.set(0, -0.06, -0.32);
   headPivot.add(snout);
 
-  // Rosy pink button nose
-  const noseGeo = new THREE.SphereGeometry(0.085, 10, 8);
-  geos.push(noseGeo);
-  const nose = new THREE.Mesh(noseGeo, pinkMat);
-  nose.position.set(0, -0.03, -0.52);
-  headPivot.add(nose);
-
-  // Glossy eyes with white sparkle catchlights
-  const eyeGeo = new THREE.SphereGeometry(0.075, 10, 8);
-  const sparkGeo = new THREE.SphereGeometry(0.028, 6, 6);
-  geos.push(eyeGeo, sparkGeo);
-  [-0.14, 0.14].forEach((x) => {
-    const eye = new THREE.Mesh(eyeGeo, eyeMat);
-    eye.position.set(x, 0.08, -0.29);
-    headPivot.add(eye);
-    const spark = new THREE.Mesh(sparkGeo, sparkleMat);
-    spark.position.set(x + (x < 0 ? 0.02 : -0.02), 0.11, -0.35);
-    headPivot.add(spark);
+  // Soft plump whisker pads
+  const padGeo = new THREE.SphereGeometry(0.088, 10, 8);
+  padGeo.scale(1.15, 0.82, 0.95);
+  geos.push(padGeo);
+  [-0.085, 0.085].forEach((x) => {
+    const pad = new THREE.Mesh(padGeo, bellyFurMat);
+    pad.position.set(x, -0.09, -0.44);
+    headPivot.add(pad);
   });
 
-  // Delicate whiskers
-  const whiskerGeo = new THREE.CylinderGeometry(0.008, 0.006, 0.42, 4);
+  // Wet glossy rosy pink nose tip
+  const noseGeo = new THREE.SphereGeometry(0.072, 12, 10);
+  noseGeo.scale(1.12, 0.82, 0.95);
+  geos.push(noseGeo);
+  const nose = new THREE.Mesh(noseGeo, pinkMat);
+  nose.position.set(0, -0.04, -0.58);
+  headPivot.add(nose);
+
+  // Glossy dark expressive eyes with dual specular catchlights & blinking eyelids
+  const eyeGeo = new THREE.SphereGeometry(0.074, 14, 10);
+  const sparkGeo = new THREE.SphereGeometry(0.025, 6, 6);
+  const sparkGeo2 = new THREE.SphereGeometry(0.013, 6, 6);
+  const lidGeo = new THREE.SphereGeometry(0.079, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.55);
+  geos.push(eyeGeo, sparkGeo, sparkGeo2, lidGeo);
+  const eyelids: THREE.Mesh[] = [];
+  [-0.145, 0.145].forEach((x) => {
+    const eye = new THREE.Mesh(eyeGeo, irisMat);
+    eye.position.set(x, 0.085, -0.28);
+    headPivot.add(eye);
+    const spark = new THREE.Mesh(sparkGeo, sparkleMat);
+    spark.position.set(x + (x < 0 ? 0.02 : -0.02), 0.115, -0.342);
+    headPivot.add(spark);
+    const spark2 = new THREE.Mesh(sparkGeo2, sparkleMat);
+    spark2.position.set(x + (x < 0 ? -0.018 : 0.018), 0.058, -0.34);
+    headPivot.add(spark2);
+
+    const lid = new THREE.Mesh(lidGeo, eyelidMat);
+    lid.position.set(x, 0.085, -0.28);
+    // +X rotation tilts top hemisphere pole BACK (+Z) so the glossy eye is completely open!
+    lid.rotation.x = Math.PI * 0.48;
+    headPivot.add(lid);
+    eyelids.push(lid);
+  });
+
+  // Delicate curved fanned whiskers (3 per side)
+  const whiskerGeo = new THREE.CylinderGeometry(0.005, 0.0025, 0.42, 4);
   whiskerGeo.rotateZ(Math.PI / 2);
   geos.push(whiskerGeo);
   [-1, 1].forEach((side) => {
-    [-0.08, 0.08].forEach((tilt, i) => {
+    [-0.12, 0.0, 0.11].forEach((tilt, i) => {
       const w = new THREE.Mesh(whiskerGeo, sparkleMat);
-      w.position.set(side * 0.25, -0.06 + i * 0.04, -0.36);
+      w.position.set(side * 0.25, -0.09 + i * 0.032, -0.44);
       w.rotation.z = tilt * side;
-      w.rotation.y = side * -0.22;
+      w.rotation.y = side * -0.26;
       headPivot.add(w);
     });
   });
 
-  // Oversized iconic round mouse ears with pink inner dishes!
-  const earGeo = new THREE.CylinderGeometry(0.28, 0.28, 0.07, 18);
-  earGeo.rotateX(Math.PI / 2);
-  const innerEarGeo = new THREE.CylinderGeometry(0.19, 0.19, 0.082, 16);
-  innerEarGeo.rotateX(Math.PI / 2);
-  geos.push(earGeo, innerEarGeo);
+  // Realistic cupped curved round mouse ears with translucent pink inner dish!
+  const outerEarGeo = new THREE.SphereGeometry(0.25, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  outerEarGeo.rotateX(Math.PI * 0.5);
+  outerEarGeo.scale(1.0, 1.05, 0.34);
+  const innerDishGeo = new THREE.CircleGeometry(0.19, 18);
+  geos.push(outerEarGeo, innerDishGeo);
+
+  const earOuterMat = furMat.clone();
+  earOuterMat.side = THREE.DoubleSide;
+  mats.push(earOuterMat);
 
   const leftEar = new THREE.Group();
-  leftEar.position.set(-0.34, 0.29, 0.04);
-  leftEar.add(new THREE.Mesh(earGeo, furMat));
-  leftEar.add(new THREE.Mesh(innerEarGeo, pinkMat));
-  leftEar.rotation.z = 0.28;
-  leftEar.rotation.y = 0.25;
+  leftEar.position.set(-0.31, 0.27, 0.02);
+  leftEar.add(new THREE.Mesh(outerEarGeo, earOuterMat));
+  const lInner = new THREE.Mesh(innerDishGeo, innerEarMat);
+  lInner.position.set(0, 0, -0.042);
+  lInner.rotation.y = Math.PI;
+  leftEar.add(lInner);
+  leftEar.rotation.z = 0.26;
+  leftEar.rotation.y = 0.28;
   headPivot.add(leftEar);
 
   const rightEar = new THREE.Group();
-  rightEar.position.set(0.34, 0.29, 0.04);
-  rightEar.add(new THREE.Mesh(earGeo, furMat));
-  rightEar.add(new THREE.Mesh(innerEarGeo, pinkMat));
-  rightEar.rotation.z = -0.28;
-  rightEar.rotation.y = -0.25;
+  rightEar.position.set(0.31, 0.27, 0.02);
+  rightEar.add(new THREE.Mesh(outerEarGeo, earOuterMat));
+  const rInner = new THREE.Mesh(innerDishGeo, innerEarMat);
+  rInner.position.set(0, 0, -0.042);
+  rInner.rotation.y = Math.PI;
+  rightEar.add(rInner);
+  rightEar.rotation.z = -0.26;
+  rightEar.rotation.y = -0.28;
   headPivot.add(rightEar);
 
-  // Miniature glowing aviator goggles pivot
+  // Space-only aviator goggles
   const gogglesPivot = new THREE.Group();
-  gogglesPivot.position.set(0, 0.22, -0.14);
-  const strapGeo = new THREE.TorusGeometry(0.34, 0.035, 8, 24);
-  strapGeo.rotateX(Math.PI / 2);
-  const lensRimGeo = new THREE.TorusGeometry(0.115, 0.028, 8, 18);
-  const lensGeo = new THREE.CircleGeometry(0.11, 16);
-  geos.push(strapGeo, lensRimGeo, lensGeo);
-
-  const strap = new THREE.Mesh(strapGeo, goggleStrapMat);
-  strap.position.set(0, -0.02, 0.12);
-  gogglesPivot.add(strap);
+  gogglesPivot.position.set(0, 0.21, -0.14);
+  const strapGGeo = new THREE.TorusGeometry(0.32, 0.032, 8, 24);
+  strapGGeo.rotateX(Math.PI / 2);
+  const lensRimGeo = new THREE.TorusGeometry(0.105, 0.025, 8, 18);
+  const lensGeo = new THREE.CircleGeometry(0.1, 16);
+  geos.push(strapGGeo, lensRimGeo, lensGeo);
+  const gStrap = new THREE.Mesh(strapGGeo, goggleStrapMat);
+  gStrap.position.set(0, -0.02, 0.12);
+  gogglesPivot.add(gStrap);
   [-0.14, 0.14].forEach((x) => {
     const rim = new THREE.Mesh(lensRimGeo, buttonMat);
-    rim.position.set(x, 0, -0.22);
+    rim.position.set(x, 0, -0.21);
     gogglesPivot.add(rim);
     const lens = new THREE.Mesh(lensGeo, goggleLensMat);
-    lens.position.set(x, 0, -0.23);
+    lens.position.set(x, 0, -0.22);
     lens.rotation.y = Math.PI;
     gogglesPivot.add(lens);
   });
   headPivot.add(gogglesPivot);
 
-  // Articulated arms with cute pink paws
-  const armGeo = new THREE.CapsuleGeometry(0.085, 0.26, 6, 10);
-  const pawGeo = new THREE.SphereGeometry(0.095, 10, 8);
+  // Jungle-only woven safari pith/leaf explorer hat perched cleanly between ears!
+  const jungleHat = new THREE.Group();
+  jungleHat.position.set(0, 0.29, 0.02);
+  const brimGeo = new THREE.CylinderGeometry(0.32, 0.36, 0.04, 18);
+  brimGeo.scale(1.0, 1.0, 1.18);
+  const domeGeo = new THREE.SphereGeometry(0.21, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  const bandGeo = new THREE.TorusGeometry(0.205, 0.028, 8, 20);
+  bandGeo.rotateX(Math.PI / 2);
+  const leafPlumeGeo = new THREE.ConeGeometry(0.055, 0.22, 5);
+  geos.push(brimGeo, domeGeo, bandGeo, leafPlumeGeo);
+  jungleHat.add(new THREE.Mesh(brimGeo, hatMat));
+  const dome = new THREE.Mesh(domeGeo, hatMat);
+  dome.position.y = 0.015;
+  jungleHat.add(dome);
+  const band = new THREE.Mesh(bandGeo, hatBandMat);
+  band.position.y = 0.035;
+  jungleHat.add(band);
+  const plume = new THREE.Mesh(leafPlumeGeo, hatBandMat);
+  plume.position.set(0.18, 0.12, 0.04);
+  plume.rotation.z = -0.58;
+  jungleHat.add(plume);
+  jungleHat.rotation.x = -0.14;
+  headPivot.add(jungleHat);
+
+  // Articulated arms with sculpted tiny pink paws + fingers gripping the snake
+  const armGeo = new THREE.CapsuleGeometry(0.072, 0.25, 6, 10);
+  const pawGeo = new THREE.SphereGeometry(0.082, 10, 8);
+  pawGeo.scale(1.05, 0.72, 1.2);
   geos.push(armGeo, pawGeo);
 
   const leftArmPivot = new THREE.Group();
-  leftArmPivot.position.set(-0.31, 0.72, -0.04);
+  leftArmPivot.position.set(-0.29, 0.7, -0.04);
   const lArm = new THREE.Mesh(armGeo, vestMat);
-  lArm.position.set(-0.08, -0.15, -0.06);
+  lArm.position.set(-0.08, -0.14, -0.06);
   lArm.rotation.z = 0.28;
   leftArmPivot.add(lArm);
   const lPaw = new THREE.Mesh(pawGeo, pinkMat);
-  lPaw.position.set(-0.14, -0.32, -0.1);
+  lPaw.position.set(-0.13, -0.31, -0.12);
   leftArmPivot.add(lPaw);
   rig.add(leftArmPivot);
 
   const rightArmPivot = new THREE.Group();
-  rightArmPivot.position.set(0.31, 0.72, -0.04);
+  rightArmPivot.position.set(0.29, 0.7, -0.04);
   const rArm = new THREE.Mesh(armGeo, vestMat);
-  rArm.position.set(0.08, -0.15, -0.06);
+  rArm.position.set(0.08, -0.14, -0.06);
   rArm.rotation.z = -0.28;
   rightArmPivot.add(rArm);
   const rPaw = new THREE.Mesh(pawGeo, pinkMat);
-  rPaw.position.set(0.14, -0.32, -0.1);
+  rPaw.position.set(0.13, -0.31, -0.12);
   rightArmPivot.add(rPaw);
   rig.add(rightArmPivot);
 
-  // Long curling pink mouse tail trailing behind
+  // Long sinuous tapered mouse tail trailing smoothly behind
+  const tailSegs = 20;
   const tailCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0.36, 0.24),
-    new THREE.Vector3(0.12, 0.26, 0.65),
-    new THREE.Vector3(-0.14, 0.34, 1.05),
-    new THREE.Vector3(0.06, 0.56, 1.38),
+    new THREE.Vector3(0, 0.32, 0.22),
+    new THREE.Vector3(0.08, 0.24, 0.65),
+    new THREE.Vector3(-0.1, 0.3, 1.08),
+    new THREE.Vector3(0.05, 0.48, 1.48),
   ]);
-  const tailGeo = new THREE.TubeGeometry(tailCurve, 18, 0.045, 8, false);
+  const tailGeo = new THREE.TubeGeometry(tailCurve, tailSegs, 0.046, 8, false);
+  // Taper tail smoothly toward the tip!
+  const tPos = tailGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < tPos.count; i++) {
+    const ring = Math.floor(i / 9);
+    const t = ring / tailSegs;
+    const center = tailCurve.getPoint(Math.min(1, t));
+    const scale = THREE.MathUtils.lerp(1.0, 0.22, t);
+    tPos.setXYZ(
+      i,
+      center.x + (tPos.getX(i) - center.x) * scale,
+      center.y + (tPos.getY(i) - center.y) * scale,
+      center.z + (tPos.getZ(i) - center.z) * scale
+    );
+  }
+  tailGeo.computeVertexNormals();
   geos.push(tailGeo);
   const tail = new THREE.Mesh(tailGeo, pinkMat);
   rig.add(tail);
 
-  // Flowing crimson aviator scarf collar + 5 fluttering ribbon segments!
-  const collarGeo = new THREE.TorusGeometry(0.28, 0.085, 10, 22);
+  // Flowing collar + 5 fluttering ribbon scarf segments!
+  const collarGeo = new THREE.TorusGeometry(0.26, 0.075, 10, 22);
   collarGeo.rotateX(Math.PI / 2);
   geos.push(collarGeo);
   const collar = new THREE.Mesh(collarGeo, scarfMat);
-  collar.position.set(0, 0.84, 0);
+  collar.position.set(0, 0.82, 0);
   rig.add(collar);
 
-  const scarfSegGeo = new THREE.BoxGeometry(0.22, 0.032, 0.42);
-  scarfSegGeo.translate(0, 0, 0.21);
+  const scarfSegGeo = new THREE.BoxGeometry(0.2, 0.028, 0.4);
+  scarfSegGeo.translate(0, 0, 0.2);
   geos.push(scarfSegGeo);
   const scarfPivots: THREE.Group[] = [];
   let scarfParent: THREE.Object3D = rig;
   for (let i = 0; i < 5; i++) {
     const sp = new THREE.Group();
-    if (i === 0) {
-      sp.position.set(0.12, 0.86, 0.24);
-    } else {
-      sp.position.set(0, 0, 0.38);
-    }
+    if (i === 0) sp.position.set(0.11, 0.83, 0.22);
+    else sp.position.set(0, 0, 0.36);
     const seg = new THREE.Mesh(scarfSegGeo, scarfMat);
     seg.scale.set(1 - i * 0.12, 1, 1);
     sp.add(seg);
@@ -1679,51 +2341,107 @@ export function buildMouseRider(options?: MouseRiderOptions): MouseRiderHandle {
     scarfParent = sp;
   }
 
+  // Apply initial gear mode
+  const applyGearMode = (mode: WorldMode) => {
+    gearMode = mode;
+    const isJ = mode === 'jungle';
+    gogglesPivot.visible = !isJ;
+    jungleHat.visible = isJ;
+    jungleBodyGear.visible = isJ;
+    torso.material = isJ ? jungleVestMat : vestMat;
+    lArm.material = isJ ? jungleVestMat : vestMat;
+    rArm.material = isJ ? jungleVestMat : vestMat;
+  };
+  applyGearMode(gearMode);
+
   // Anchor above Pippin's head for crisp 3D-projected emoji bubble
   const anchor = new THREE.Object3D();
-  anchor.position.set(0, 2.05, 0);
+  anchor.position.set(0, 2.08, 0);
   rig.add(anchor);
+
+  let blinkTimer = 2.4 + Math.random() * 2.5;
+  let blinkDur = 0;
 
   return {
     group,
     anchor,
+    setGearMode: applyGearMode,
     update: (time, dt, opts) => {
-      const { emote, emoteProgress, isBoosting, bankRoll } = opts;
-      const windSpeed = isBoosting ? 18.5 : 10.5;
+      const { emote, emoteProgress, isBoosting, bankRoll, moveSpeed, walkPhase } = opts;
+      const isOnFoot = moveSpeed !== undefined;
+      const moveNorm = isOnFoot ? THREE.MathUtils.clamp(moveSpeed, 0, 1.6) : 0;
+      const gaitPhase = walkPhase ?? time * 10;
+      const stride = Math.sin(gaitPhase);
+      const strideCos = Math.cos(gaitPhase);
+      const windSpeed = isBoosting ? 18.5 : isOnFoot ? 5.2 + moveNorm * 8.5 : 10.5;
 
-      // Reset baseline targets
-      let rigY = Math.sin(time * 4.5) * 0.04;
-      let rigRotX = isBoosting ? -0.34 : -0.14;
-      let rigRotY = 0;
-      let rigRotZ = bankRoll * 0.45;
-      let headRotX = 0;
-      let headRotY = Math.sin(time * 1.4) * 0.12;
-      let headRotZ = 0;
-      let goggleRotX = isBoosting ? 0.46 : 0; // slide goggles down when boosting!
-      let lArmX = -0.75; // gripping forward
-      let rArmX = -0.75;
-      let lArmZ = 0.2;
-      let rArmZ = -0.2;
-      let earFlap = Math.sin(time * windSpeed) * 0.08;
+      // Natural blinking eyelids
+      blinkTimer -= dt;
+      if (blinkTimer <= 0) {
+        blinkDur = 0.16;
+        blinkTimer = 2.6 + Math.random() * 3.4;
+      }
+      if (blinkDur > 0) {
+        blinkDur -= dt;
+        const p = Math.sin((1 - Math.max(0, blinkDur) / 0.16) * Math.PI);
+        const rot = THREE.MathUtils.lerp(Math.PI * 0.48, -Math.PI * 0.35, p);
+        eyelids[0].rotation.x = rot;
+        eyelids[1].rotation.x = rot;
+      } else {
+        eyelids[0].rotation.x = Math.PI * 0.48;
+        eyelids[1].rotation.x = Math.PI * 0.48;
+      }
+
+      // Reset baseline targets (idle breathing when standing on foot, dynamic stride when moving!)
+      let rigY = isOnFoot
+        ? Math.sin(time * 3.2) * 0.03 + Math.abs(stride) * 0.14 * moveNorm
+        : Math.sin(time * 4.5) * 0.04;
+      let rigRotX = isOnFoot
+        ? -0.05 - moveNorm * 0.22 - Math.abs(stride) * 0.04 * moveNorm
+        : isBoosting
+        ? -0.34
+        : -0.14;
+      let rigRotY = isOnFoot ? stride * 0.14 * moveNorm : 0;
+      let rigRotZ = bankRoll * 0.45 + (isOnFoot ? strideCos * 0.075 * moveNorm : 0);
+      let headRotX = isOnFoot
+        ? Math.sin(time * 2.8) * 0.04 + Math.abs(stride) * 0.09 * moveNorm
+        : 0;
+      let headRotY = isOnFoot
+        ? Math.sin(time * 1.3) * (0.14 * (1 - Math.min(1, moveNorm * 0.7))) - bankRoll * 0.65 - stride * 0.08 * moveNorm
+        : Math.sin(time * 1.4) * 0.12;
+      let headRotZ = isOnFoot ? -strideCos * 0.06 * moveNorm : 0;
+      let goggleRotX = isBoosting ? 0.46 : 0;
+      let lArmX = isOnFoot ? -0.18 + stride * 0.85 * moveNorm : -0.75;
+      let rArmX = isOnFoot ? -0.18 - stride * 0.85 * moveNorm : -0.75;
+      let lArmZ = isOnFoot ? 0.26 + Math.sin(time * 2.8) * 0.04 + moveNorm * 0.1 : 0.2;
+      let rArmZ = isOnFoot ? -0.26 - Math.sin(time * 2.8) * 0.04 - moveNorm * 0.1 : -0.2;
+      let lLegX = isOnFoot ? -stride * 0.78 * moveNorm : 0;
+      let rLegX = isOnFoot ? stride * 0.78 * moveNorm : 0;
+      let lLegZ = isOnFoot ? Math.max(0, -stride) * 0.09 * moveNorm : 0;
+      let rLegZ = isOnFoot ? -Math.max(0, stride) * 0.09 * moveNorm : 0;
+      let earFlap = isOnFoot
+        ? Math.sin(time * 3.4) * 0.04 + Math.abs(stride) * 0.18 * moveNorm
+        : Math.sin(time * windSpeed) * 0.08;
 
       if (emote === 'joy' && emoteProgress < 1) {
-        // Joyful mid-air 360° backflip!
         const arc = Math.sin(emoteProgress * Math.PI);
         rigY = arc * 2.15;
         rigRotX = -emoteProgress * Math.PI * 2;
         lArmX = -2.6;
         rArmX = -2.6;
+        lLegX = 0.52 * arc;
+        rLegX = -0.35 * arc;
         earFlap = 0.32 * arc;
       } else if (emote === 'hype' && emoteProgress < 1) {
-        // Turbo fighter-pilot crouch + double fist pump!
         rigRotX = -0.58;
         rigY = -0.06 + Math.sin(time * 24) * 0.04;
         goggleRotX = 0.56;
         lArmX = -2.3 + Math.sin(time * 18) * 0.35;
         rArmX = -2.3 - Math.sin(time * 18) * 0.35;
+        lLegX = Math.sin(time * 20) * 0.28;
+        rLegX = -lLegX;
         earFlap = -0.25;
       } else if (emote === 'shock' && emoteProgress < 1) {
-        // Dramatic hang-on jump + tremble!
         const bounce = Math.sin(emoteProgress * Math.PI);
         rigY = bounce * 0.85;
         rigRotX = 0.32;
@@ -1732,42 +2450,46 @@ export function buildMouseRider(options?: MouseRiderOptions): MouseRiderHandle {
         rArmX = -2.7;
         lArmZ = 0.68;
         rArmZ = -0.68;
+        lLegX = -0.45 * bounce;
+        rLegX = -0.45 * bounce;
         earFlap = -0.42;
       } else if (emote === 'party' && emoteProgress < 1) {
-        // Standing victory twirl + alternating fist-pump dance!
         const bounce = Math.abs(Math.sin(emoteProgress * Math.PI * 4));
         rigY = bounce * 0.95;
         rigRotY = emoteProgress * Math.PI * 4;
         lArmX = -2.5 + Math.sin(time * 16) * 0.65;
         rArmX = -2.5 - Math.sin(time * 16) * 0.65;
+        lLegX = Math.sin(time * 16) * 0.48;
+        rLegX = -lLegX;
         earFlap = Math.sin(time * 20) * 0.24;
       } else if (emote === 'love' && emoteProgress < 1) {
-        // Turn toward side camera & wave warmly!
-        rigRotY = -Math.PI * 0.45; // face side-profile cinematic camera!
+        rigRotY = -Math.PI * 0.45;
         rigY = Math.sin(time * 10) * 0.16;
         rArmX = -2.55;
         rArmZ = -0.45 + Math.sin(time * 18) * 0.55;
         lArmX = -0.6;
         headRotX = -0.1;
       } else if (emote === 'peace' && emoteProgress < 1) {
-        // Heroic Peace Sign / V-Victory pose facing the side camera!
         const hop = Math.abs(Math.sin(emoteProgress * Math.PI * 2));
-        rigRotY = -Math.PI * 0.42; // face side camera proudly!
+        rigRotY = -Math.PI * 0.42;
         rigY = hop * 0.58;
         lArmX = -2.75;
         rArmX = -2.75;
         lArmZ = 0.52 + Math.sin(time * 10) * 0.1;
         rArmZ = -0.52 - Math.sin(time * 10) * 0.1;
+        lLegX = hop * 0.35;
+        rLegX = -hop * 0.2;
         headRotZ = Math.sin(time * 8) * 0.12;
         earFlap = Math.sin(time * 14) * 0.22;
-      } else if (isBoosting) {
+      } else if (!isOnFoot && isBoosting) {
         lArmX = -1.15;
         rArmX = -1.15;
       }
 
       const k = Math.min(1, dt * 14);
       rig.position.y = THREE.MathUtils.lerp(rig.position.y, rigY, k);
-      rig.rotation.x = emote === 'joy' && emoteProgress < 1 ? rigRotX : THREE.MathUtils.lerp(rig.rotation.x, rigRotX, k);
+      rig.rotation.x =
+        emote === 'joy' && emoteProgress < 1 ? rigRotX : THREE.MathUtils.lerp(rig.rotation.x, rigRotX, k);
       rig.rotation.y =
         emote === 'party' && emoteProgress < 1 ? rigRotY : THREE.MathUtils.lerp(rig.rotation.y, rigRotY, k);
       rig.rotation.z = THREE.MathUtils.lerp(rig.rotation.z, rigRotZ, k);
@@ -1782,20 +2504,31 @@ export function buildMouseRider(options?: MouseRiderOptions): MouseRiderHandle {
       leftArmPivot.rotation.z = THREE.MathUtils.lerp(leftArmPivot.rotation.z, lArmZ, k);
       rightArmPivot.rotation.z = THREE.MathUtils.lerp(rightArmPivot.rotation.z, rArmZ, k);
 
-      leftEar.rotation.x = earFlap - (isBoosting ? 0.35 : 0);
-      rightEar.rotation.x = earFlap - (isBoosting ? 0.35 : 0);
-      tail.rotation.y = Math.sin(time * (isBoosting ? 12 : 5.5)) * 0.25;
+      leftLegPivot.rotation.x = THREE.MathUtils.lerp(leftLegPivot.rotation.x, lLegX, k);
+      rightLegPivot.rotation.x = THREE.MathUtils.lerp(rightLegPivot.rotation.x, rLegX, k);
+      leftLegPivot.rotation.z = THREE.MathUtils.lerp(leftLegPivot.rotation.z, lLegZ, k);
+      rightLegPivot.rotation.z = THREE.MathUtils.lerp(rightLegPivot.rotation.z, rLegZ, k);
 
-      // Wildly fluttering aviator scarf wave!
+      leftEar.rotation.x = earFlap - (isBoosting ? 0.35 : 0);
+      rightEar.rotation.x = earFlap - (isBoosting ? 0.35 : 0) + (isOnFoot ? stride * 0.08 * moveNorm : 0);
+      leftEar.rotation.z = isOnFoot ? Math.sin(gaitPhase + 0.5) * 0.09 * moveNorm : 0;
+      rightEar.rotation.z = isOnFoot ? -Math.sin(gaitPhase + 0.5) * 0.09 * moveNorm : 0;
+      const tailFreq = isBoosting ? 12 : isOnFoot ? 4.2 + moveNorm * 6.5 : 5.5;
+      const tailAmp = isOnFoot ? 0.22 + moveNorm * 0.34 : 0.25;
+      tail.rotation.y = Math.sin(time * tailFreq) * tailAmp;
+      tail.rotation.x = isOnFoot ? Math.cos(time * tailFreq * 0.8) * 0.14 * (0.4 + moveNorm) : 0;
+
       scarfPivots.forEach((sp, i) => {
-        const amp = (isBoosting ? 0.42 : 0.24) + i * 0.06;
-        sp.rotation.x = Math.sin(time * windSpeed - i * 0.9) * amp * 0.72 + (isBoosting ? 0.06 : 0.14);
+        const amp = (isBoosting ? 0.42 : isOnFoot ? 0.1 + moveNorm * 0.28 : 0.24) + i * 0.06;
+        sp.rotation.x = Math.sin(time * windSpeed - i * 0.9) * amp * 0.72 + (isBoosting ? 0.06 : isOnFoot ? 0.28 - moveNorm * 0.18 : 0.14);
         sp.rotation.y = Math.cos(time * (windSpeed * 0.72) - i * 0.7) * amp;
       });
     },
     dispose: () => {
       geos.forEach((g) => g.dispose());
       mats.forEach((m) => m.dispose());
+      furTex.map.dispose();
+      furTex.bumpMap.dispose();
     },
   };
 }
